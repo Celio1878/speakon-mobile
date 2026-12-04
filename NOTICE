@@ -1,0 +1,10 @@
+SpeakOn Mobile (Aldeon Ecosystem)
+Copyright 2026 Celio Vieira
+
+This product includes software developed within the Aldeon Ecosystem.
+
+Third-Party Offline Datasets & Packages (downloaded/synced at runtime or build time with attribution):
+- CC-CEDICT (MDBG, CC BY-SA 4.0)
+- Make Me a Hanzi (Arphic Public License / LGPL)
+- complete-hsk-vocabulary (drkameleon, MIT)
+- ts-fsrs (MIT)

@@ -1,0 +1,35 @@
+{
+  "name": "speakon-mobile",
+  "version": "0.1.0",
+  "main": "expo-router/entry",
+  "private": true,
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "prebuild": "expo prebuild --clean",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build:android:local": "TMPDIR=${TMPDIR:-$HOME/.cache/tmp} eas build -p android --profile production --local"
+  },
+  "dependencies": {
+    "expo": "^57.0.15",
+    "expo-build-properties": "~57.0.13",
+    "expo-constants": "~57.0.13",
+    "expo-dev-client": "~57.0.14",
+    "expo-linking": "~57.0.7",
+    "expo-router": "~57.0.15",
+    "expo-status-bar": "~57.0.1",
+    "react": "^19.2.8",
+    "react-native": "0.86.3",
+    "react-native-safe-area-context": "~5.9.1",
+    "react-native-screens": "^4.27.0"
+  },
+  "devDependencies": {
+    "@expo/config": "^57.0.8",
+    "@expo/config-plugins": "~57.0.8",
+    "@types/bun": "^1.4.0",
+    "@types/react": "^19.2.18",
+    "typescript": "~6.0.3"
+  }
+}
