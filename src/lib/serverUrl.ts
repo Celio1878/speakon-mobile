@@ -25,3 +25,41 @@ export function normalizeServerUrl(raw: string): string {
   }
   throw new Error("HTTP server URL must target loopback or a private LAN IPv4 address");
 }
+
+export interface ParsedPairingPayload {
+  serverUrl: string;
+  code: string;
+}
+
+/**
+ * Parse a `speakon://pair?u=http://<lan-ip>:8000&c=<code>` QR payload safely.
+ */
+export function parsePairingUri(raw: string): ParsedPairingPayload | null {
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith("speakon://pair")) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const urlParam = parsed.searchParams.get("u");
+    const code = parsed.searchParams.get("c")?.trim() ?? "";
+    if (!urlParam || code.length < 6) {
+      return null;
+    }
+    return {
+      serverUrl: normalizeServerUrl(urlParam),
+      code,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Convert a validated SpeakOn HTTP(S) origin to the WebSocket voice endpoint URL.
+ */
+export function buildVoiceWsUrl(serverUrl: string, sessionId: string): string {
+  const normalized = normalizeServerUrl(serverUrl);
+  const wsOrigin = normalized.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+  return `${wsOrigin}/ws/sessions/${encodeURIComponent(sessionId)}/voice`;
+}
