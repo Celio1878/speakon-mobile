@@ -9,6 +9,8 @@
 *.keystore
 *.jks
 *service-account*.json
+pc-api-key*.json
+.eas.local.json
 credentials.json
 google-services.json
 GoogleService-Info.plist

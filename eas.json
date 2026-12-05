@@ -35,7 +35,26 @@
         "buildType": "app-bundle"
       },
       "env": {
+        "SPEAKON_ANDROID_ARM64_ONLY": "1",
         "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError\" -Dorg.gradle.workers.max=4"
+      }
+    }
+  },
+  "submit": {
+    "production": {
+      "android": {
+        "serviceAccountKeyPath": "./play-console-service-account.json",
+        "track": "internal",
+        "releaseStatus": "draft"
+      },
+      "ios": {
+        "companyName": "Aldeon",
+        "bundleIdentifier": "com.aldeon.speakon",
+        "appleTeamId": "FB4PSXG7V7",
+        "ascAppId": "6843349015",
+        "appName": "SpeakOn AI",
+        "sku": "speakon",
+        "language": "en-US"
       }
     }
   }
