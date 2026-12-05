@@ -224,6 +224,466 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mandarin/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Synthesize Mandarin Audio
+         * @description Synthesize Mandarin tone-pair, word, or passage audio via app/tts with deterministic caching.
+         */
+        post: operations["synthesize_mandarin_audio_api_mandarin_audio_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/chars/{char}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Hanzi Character
+         * @description Return stroke SVGs, resampled medians, radical, pinyin, and etymology for one Hanzi character.
+         */
+        get: operations["get_hanzi_character_api_mandarin_chars__char__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/chars/{char}/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Hanzi Radical Tree
+         * @description Return radical and IDS structural decomposition tree for a character.
+         */
+        get: operations["get_hanzi_radical_tree_api_mandarin_chars__char__tree_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/compose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ai Coach Composition
+         * @description Run Mandarin Composition Coach returning critique, natural rewrites, and cache.
+         */
+        post: operations["ai_coach_composition_api_mandarin_compose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/dictionary/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Dictionary
+         * @description Search CC-CEDICT + HSK dictionary by Simplified, Traditional, Pinyin, or English gloss.
+         */
+        get: operations["search_dictionary_api_mandarin_dictionary_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/dissect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ai Dissect Sentence
+         * @description Run Ollama Interactive Sentence Dissector with SQLite caching.
+         */
+        post: operations["ai_dissect_sentence_api_mandarin_dissect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/foundations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Foundations
+         * @description Return bilingual How Mandarin Works Foundations curriculum.
+         */
+        get: operations["get_foundations_api_mandarin_foundations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/grammar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Grammar Rules
+         * @description List curated bilingual HSK 1-6 grammar rules.
+         */
+        get: operations["list_grammar_rules_api_mandarin_grammar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/linguistics/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Analyze Linguistics
+         * @description Run offline jieba segmentation, OpenCC conversion, marked/numeric Pinyin, and sandhi rules.
+         */
+        post: operations["analyze_linguistics_api_mandarin_linguistics_analyze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/nuance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ai Compare Nuance
+         * @description Run Nuance & Usage Comparator checking curated DB pairs before local Ollama.
+         */
+        post: operations["ai_compare_nuance_api_mandarin_nuance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/nuances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Nuance Pairs
+         * @description List curated Mandarin nuance & synonym pairs.
+         */
+        get: operations["list_nuance_pairs_api_mandarin_nuances_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/offline-pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Offline Pack
+         * @description Download checksummed offline SQLite bundle supporting HTTP ETag / 304 Not Modified.
+         */
+        get: operations["download_offline_pack_api_mandarin_offline_pack_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/offline-pack/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Offline Pack Manifest
+         * @description Return offline SQLite pack metadata (version, schema_version, sha256, size_bytes, etag).
+         */
+        get: operations["get_offline_pack_manifest_api_mandarin_offline_pack_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/passages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Graded Passages
+         * @description List curated and user-generated HSK graded reading passages.
+         */
+        get: operations["list_graded_passages_api_mandarin_passages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/radicals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Radicals
+         * @description List Kangxi radical reference components.
+         */
+        get: operations["list_radicals_api_mandarin_radicals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/review/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Fsrs Review
+         * @description Log an FSRS review idempotently and return updated deterministic card state.
+         */
+        post: operations["submit_fsrs_review_api_mandarin_review_log_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/review/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fsrs Review Queue
+         * @description Return due FSRS study cards for the authenticated user.
+         */
+        get: operations["fsrs_review_queue_api_mandarin_review_queue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/stories/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ai Generate Story
+         * @description Generate and validate an HSK-constrained graded Mandarin passage (out_of_level_ratio <= 0.05).
+         */
+        post: operations["ai_generate_story_api_mandarin_stories_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/strokes/index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Stroke Index
+         * @description Export compact resampled stroke matcher index for offline Web/Mobile lookup.
+         */
+        get: operations["get_stroke_index_api_mandarin_strokes_index_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/strokes/match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Match Strokes
+         * @description Match freehand user strokes against offline geometric DTW stroke index.
+         */
+        post: operations["match_strokes_api_mandarin_strokes_match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/strokes/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Stroke
+         * @description Validate a single drawn stroke against reference stroke order medians.
+         */
+        post: operations["validate_stroke_api_mandarin_strokes_validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delta Sync
+         * @description Idempotently sync client FSRS logs, writing attempts, and queued AI requests.
+         */
+        post: operations["delta_sync_api_mandarin_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mandarin/writing/attempt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Writing Attempt
+         * @description Record a Hanzi handwriting / blind-recall drill attempt idempotently.
+         */
+        post: operations["record_writing_attempt_api_mandarin_writing_attempt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -537,6 +997,29 @@ export interface components {
             text?: string | null;
         };
         /**
+         * ComposeRequest
+         * @description Composition Coach payload.
+         */
+        ComposeRequest: {
+            /**
+             * Fast
+             * @default false
+             */
+            fast: boolean;
+            /**
+             * Hsk Level
+             * @default 2
+             */
+            hsk_level: number;
+            /**
+             * Native Lang
+             * @default pt-BR
+             */
+            native_lang: string;
+            /** Text */
+            text: string;
+        };
+        /**
          * CorrectionResponse
          * @description Persisted inline grammar correction.
          */
@@ -597,6 +1080,29 @@ export interface components {
             turn_count: number;
         };
         /**
+         * DissectRequest
+         * @description Sentence Dissector payload.
+         */
+        DissectRequest: {
+            /**
+             * Fast
+             * @default false
+             */
+            fast: boolean;
+            /**
+             * Hsk Level
+             * @default 2
+             */
+            hsk_level: number;
+            /**
+             * Native Lang
+             * @default pt-BR
+             */
+            native_lang: string;
+            /** Text */
+            text: string;
+        };
+        /**
          * EmailOtpStartRequest
          * @description Request to start passwordless Email OTP login.
          */
@@ -631,6 +1137,36 @@ export interface components {
             email: string;
         };
         /**
+         * FSRSReviewLogRequest
+         * @description Idempotent review log submission.
+         */
+        FSRSReviewLogRequest: {
+            /**
+             * Hsk Level
+             * @default 1
+             */
+            hsk_level: number;
+            /** Id */
+            id?: string | null;
+            /**
+             * Item Type
+             * @default hanzi
+             * @enum {string}
+             */
+            item_type: "hanzi" | "writing" | "vocab" | "grammar" | "nuance";
+            /** Rating */
+            rating: number;
+            /**
+             * Review Duration Ms
+             * @default 0
+             */
+            review_duration_ms: number;
+            /** Reviewed At */
+            reviewed_at?: string | null;
+            /** Target Key */
+            target_key: string;
+        };
+        /**
          * GoogleAuthRequest
          * @description Verify Sign in with Google OAuth ID token.
          */
@@ -654,6 +1190,43 @@ export interface components {
             status: string;
             /** Version */
             version: string;
+        };
+        /**
+         * LinguisticsAnalyzeRequest
+         * @description Input for deterministic Mandarin segmentation, OpenCC, Pinyin & sandhi analysis.
+         */
+        LinguisticsAnalyzeRequest: {
+            /** Text */
+            text: string;
+        };
+        /**
+         * MandarinAudioRequest
+         * @description TTS synthesis request for Mandarin drill/word/passage.
+         */
+        MandarinAudioRequest: {
+            /**
+             * Speed
+             * @default 1
+             */
+            speed: number;
+            /** Text */
+            text: string;
+            /** Voice */
+            voice?: string | null;
+        };
+        /**
+         * MandarinDeltaSyncRequest
+         * @description Idempotent batched delta sync request.
+         */
+        MandarinDeltaSyncRequest: {
+            /** Queued Ai Requests */
+            queued_ai_requests?: components["schemas"]["SyncQueuedAIRequest"][];
+            /** Review Logs */
+            review_logs?: components["schemas"]["SyncReviewLogItem"][];
+            /** Since */
+            since?: string | null;
+            /** Writing Attempts */
+            writing_attempts?: components["schemas"]["SyncWritingAttemptItem"][];
         };
         /**
          * MeResponse
@@ -687,6 +1260,24 @@ export interface components {
         ModelsResponse: {
             /** Models */
             models: components["schemas"]["ModelInfo"][];
+        };
+        /**
+         * NuanceRequest
+         * @description Nuance & Usage Comparator payload.
+         */
+        NuanceRequest: {
+            /**
+             * Fast
+             * @default false
+             */
+            fast: boolean;
+            /**
+             * Native Lang
+             * @default pt-BR
+             */
+            native_lang: string;
+            /** Words */
+            words: string[];
         };
         /**
          * PairedDeviceSummary
@@ -926,6 +1517,32 @@ export interface components {
             total_turns: number;
         };
         /**
+         * StoryGenerateRequest
+         * @description HSK-constrained graded story generation request.
+         */
+        StoryGenerateRequest: {
+            /**
+             * Hsk Level
+             * @default 2
+             */
+            hsk_level: number;
+            /**
+             * Length Sentences
+             * @default 5
+             */
+            length_sentences: number;
+            /**
+             * Native Lang
+             * @default pt-BR
+             */
+            native_lang: string;
+            /**
+             * Topic
+             * @default daily life
+             */
+            topic: string;
+        };
+        /**
          * StreakResponse
          * @description Learner daily speaking streak computed in user's configured timezone.
          */
@@ -938,6 +1555,135 @@ export interface components {
             longest_streak_days: number;
             /** Timezone */
             timezone: string;
+        };
+        /**
+         * StrokeMatchRequest
+         * @description Freehand polyline candidate matcher input.
+         */
+        StrokeMatchRequest: {
+            /** Max Hsk Level */
+            max_hsk_level?: number | null;
+            /** Strokes */
+            strokes: number[][][];
+            /**
+             * Top K
+             * @default 10
+             */
+            top_k: number;
+        };
+        /**
+         * StrokeValidateRequest
+         * @description Validate single stroke against character median order.
+         */
+        StrokeValidateRequest: {
+            /** Char */
+            char: string;
+            /** Points */
+            points: number[][];
+            /** Stroke Index */
+            stroke_index: number;
+        };
+        /**
+         * SyncQueuedAIRequest
+         * @description Queued AI request sent cleanly upon desktop reconnect.
+         */
+        SyncQueuedAIRequest: {
+            /** Client Id */
+            client_id?: string | null;
+            /**
+             * Fast
+             * @default false
+             */
+            fast: boolean;
+            /**
+             * Hsk Level
+             * @default 2
+             */
+            hsk_level: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "dissect" | "nuance" | "compose";
+            /**
+             * Native Lang
+             * @default pt-BR
+             */
+            native_lang: string;
+            /** Text */
+            text?: string | null;
+            /** Words */
+            words?: string[];
+        };
+        /**
+         * SyncReviewLogItem
+         * @description Client review log entry for batch sync.
+         */
+        SyncReviewLogItem: {
+            /**
+             * Hsk Level
+             * @default 1
+             */
+            hsk_level: number;
+            /** Id */
+            id: string;
+            /**
+             * Item Type
+             * @enum {string}
+             */
+            item_type: "hanzi" | "writing" | "vocab" | "grammar" | "nuance";
+            /** Rating */
+            rating: number;
+            /**
+             * Review Duration Ms
+             * @default 0
+             */
+            review_duration_ms: number;
+            /**
+             * Reviewed At
+             * Format: date-time
+             */
+            reviewed_at: string;
+            /** Target Key */
+            target_key: string;
+        };
+        /**
+         * SyncWritingAttemptItem
+         * @description Client stroke writing attempt for batch sync.
+         */
+        SyncWritingAttemptItem: {
+            /**
+             * Accuracy Score
+             * @default 100
+             */
+            accuracy_score: number;
+            /** Char */
+            char: string;
+            /** Created At */
+            created_at?: string | null;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /** Id */
+            id: string;
+            /**
+             * Mistakes Count
+             * @default 0
+             */
+            mistakes_count: number;
+            /**
+             * Mode
+             * @default guided
+             * @enum {string}
+             */
+            mode: "guided" | "ghost" | "blind";
+            /**
+             * Strokes Completed
+             * @default 1
+             */
+            strokes_completed: number;
         };
         /**
          * TokenResponse
@@ -1064,6 +1810,42 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * WritingAttemptRequest
+         * @description Stroke writing practice attempt.
+         */
+        WritingAttemptRequest: {
+            /**
+             * Accuracy Score
+             * @default 100
+             */
+            accuracy_score: number;
+            /** Char */
+            char: string;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /** Id */
+            id?: string | null;
+            /**
+             * Mistakes Count
+             * @default 0
+             */
+            mistakes_count: number;
+            /**
+             * Mode
+             * @default guided
+             * @enum {string}
+             */
+            mode: "guided" | "ghost" | "blind";
+            /**
+             * Strokes Completed
+             * @default 1
+             */
+            strokes_completed: number;
         };
     };
     responses: never;
@@ -1366,6 +2148,770 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    synthesize_mandarin_audio_api_mandarin_audio_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MandarinAudioRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_hanzi_character_api_mandarin_chars__char__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                char: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_hanzi_radical_tree_api_mandarin_chars__char__tree_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                char: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ai_coach_composition_api_mandarin_compose_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_dictionary_api_mandarin_dictionary_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                hsk_level?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ai_dissect_sentence_api_mandarin_dissect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DissectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_foundations_api_mandarin_foundations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    list_grammar_rules_api_mandarin_grammar_get: {
+        parameters: {
+            query?: {
+                hsk_level?: number | null;
+                category?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    analyze_linguistics_api_mandarin_linguistics_analyze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinguisticsAnalyzeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ai_compare_nuance_api_mandarin_nuance_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NuanceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_nuance_pairs_api_mandarin_nuances_get: {
+        parameters: {
+            query?: {
+                hsk_level?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_offline_pack_api_mandarin_offline_pack_get: {
+        parameters: {
+            query?: {
+                tier?: "full" | "starter";
+            };
+            header?: {
+                "if-none-match"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_offline_pack_manifest_api_mandarin_offline_pack_manifest_get: {
+        parameters: {
+            query?: {
+                tier?: "full" | "starter";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_graded_passages_api_mandarin_passages_get: {
+        parameters: {
+            query?: {
+                hsk_level?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_radicals_api_mandarin_radicals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+    };
+    submit_fsrs_review_api_mandarin_review_log_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FSRSReviewLogRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fsrs_review_queue_api_mandarin_review_queue_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                item_type?: string | null;
+                hsk_level?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ai_generate_story_api_mandarin_stories_generate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StoryGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_stroke_index_api_mandarin_strokes_index_get: {
+        parameters: {
+            query?: {
+                max_hsk_level?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    match_strokes_api_mandarin_strokes_match_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StrokeMatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validate_stroke_api_mandarin_strokes_validate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StrokeValidateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delta_sync_api_mandarin_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MandarinDeltaSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_writing_attempt_api_mandarin_writing_attempt_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WritingAttemptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

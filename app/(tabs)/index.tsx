@@ -39,7 +39,7 @@ import { buildVoiceWsUrl } from "@/lib/serverUrl";
 
 export default function TalkWorkspaceScreen() {
   const { t } = useTranslation();
-  const params = useLocalSearchParams<{ session?: string }>();
+  const params = useLocalSearchParams<{ session?: string; practice?: string }>();
   const {
     serverUrl,
     deviceHeader,
@@ -59,6 +59,7 @@ export default function TalkWorkspaceScreen() {
   const [sessionId, setSessionId] = useState<string>(params.session ?? "");
   const [turns, setTurns] = useState<TurnResponse[]>([]);
   const [textDraft, setTextDraft] = useState("");
+  const [practiceBanner, setPracticeBanner] = useState("");
   const [pinyinMode, setPinyinMode] = useState<PinyinDisplayMode>("full");
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
   const [inspectTurn, setInspectTurn] = useState<TurnResponse | null>(null);
@@ -95,6 +96,14 @@ export default function TalkWorkspaceScreen() {
       setSessionId(params.session);
     }
   }, [params.session]);
+
+  useEffect(() => {
+    if (params.practice) {
+      setTextDraft(params.practice);
+      setPracticeBanner(params.practice);
+      setTargetLang("zh");
+    }
+  }, [params.practice]);
 
   useEffect(() => {
     void configureMobileAudioRouting({
@@ -353,6 +362,17 @@ export default function TalkWorkspaceScreen() {
         </View>
       )}
 
+      {practiceBanner ? (
+        <View style={styles.practiceBannerRow}>
+          <Text style={styles.practiceBannerText} numberOfLines={1}>
+            {t("talk.practiceBanner", { phrase: practiceBanner })}
+          </Text>
+          <Pressable onPress={() => setPracticeBanner("")}>
+            <Text style={styles.closeLink}>{t("common.close")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {/* Transcript scroll */}
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
         {turns.length === 0 ? (
@@ -364,6 +384,8 @@ export default function TalkWorkspaceScreen() {
           turns.map((turn) => {
             const pinyinTokens = turn.pinyin ? parsePinyinSyllables(turn.pinyin) : [];
             const showTrans = Boolean(translatedIds[turn.id]);
+            const cjkSource = turn.hanzi || turn.assistant_reply;
+            const cjkMatch = cjkSource.match(/[\u4e00-\u9fff]/);
             return (
               <View key={turn.id} style={styles.turnGroup}>
                 <View style={styles.userBubble}>
@@ -416,6 +438,26 @@ export default function TalkWorkspaceScreen() {
                     <Pressable style={styles.actionChip} onPress={() => setInspectTurn(turn)}>
                       <Text style={styles.actionChipText}>{t("talk.inspectSheetBtn")}</Text>
                     </Pressable>
+                    {cjkMatch ? (
+                      <>
+                        <Pressable
+                          style={styles.actionChip}
+                          onPress={() =>
+                            router.push({ pathname: "/studio", params: { tab: "lab", text: cjkSource } })
+                          }
+                        >
+                          <Text style={styles.actionChipText}>{t("talk.openStudioBtn")}</Text>
+                        </Pressable>
+                        <Pressable
+                          style={styles.actionChip}
+                          onPress={() =>
+                            router.push({ pathname: "/studio", params: { tab: "write", char: cjkMatch[0] } })
+                          }
+                        >
+                          <Text style={styles.actionChipText}>{t("talk.writeCharBtn")}</Text>
+                        </Pressable>
+                      </>
+                    ) : null}
                   </View>
                 </View>
               </View>
@@ -824,4 +866,16 @@ const styles = StyleSheet.create({
   },
   choiceChipActive: { borderColor: "#818CF8", backgroundColor: "#312E81" },
   choiceChipText: { color: "#F8FAFC", fontSize: 12, fontWeight: "600" },
+  practiceBannerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#1E1B4B",
+    borderBottomWidth: 1,
+    borderBottomColor: "#4F46E5",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  practiceBannerText: { color: "#E0E7FF", fontSize: 12, fontWeight: "600", flex: 1 },
 });

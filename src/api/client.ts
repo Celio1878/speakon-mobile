@@ -258,9 +258,199 @@ export function createSpeakOnMobileClient(deps: MobileClientDeps) {
     return (await res.json()) as TurnResponse;
   }
 
+  async function dissectSentence(params: {
+    text: string;
+    nativeLang?: string;
+    hskLevel?: number;
+    fast?: boolean;
+  }) {
+    const res = await raw.POST("/api/mandarin/dissect", {
+      body: {
+        text: params.text,
+        native_lang: params.nativeLang ?? "en",
+        hsk_level: params.hskLevel ?? 2,
+        fast: params.fast ?? false,
+      },
+    });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to dissect sentence (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as {
+      sentence: string;
+      traditional: string;
+      pinyin: string;
+      literal_gloss: string;
+      natural_translation: string;
+      syntax_summary: string;
+      particle_rationale: string;
+      segments: Array<{ word: string; pinyin: string; role: string; gloss: string; grammar_note?: string }>;
+      grammar_rule_ids: string[];
+      cached?: boolean;
+    };
+  }
+
+  async function compareNuance(params: {
+    words: string[];
+    nativeLang?: string;
+    fast?: boolean;
+  }) {
+    const res = await raw.POST("/api/mandarin/nuance", {
+      body: {
+        words: params.words,
+        native_lang: params.nativeLang ?? "en",
+        fast: params.fast ?? false,
+      },
+    });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to compare nuance (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as {
+      words: string[];
+      summary: string;
+      register_notes: string;
+      cultural_pragmatics?: string;
+      profiles?: Array<{
+        word: string;
+        pinyin: string;
+        core_meaning: string;
+        usage_register: string;
+        grammar_pattern: string;
+        when_to_use: string;
+      }>;
+      examples: Array<{ zh: string; pinyin: string; translation?: string; en?: string; pt?: string }>;
+      source: string;
+      cached?: boolean;
+    };
+  }
+
+  async function coachComposition(params: {
+    text: string;
+    nativeLang?: string;
+    hskLevel?: number;
+    fast?: boolean;
+  }) {
+    const res = await raw.POST("/api/mandarin/compose", {
+      body: {
+        text: params.text,
+        native_lang: params.nativeLang ?? "en",
+        hsk_level: params.hskLevel ?? 2,
+        fast: params.fast ?? false,
+      },
+    });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to coach composition (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as {
+      original: string;
+      corrected: string;
+      corrected_pinyin: string;
+      natural_native: string;
+      natural_pinyin: string;
+      score: number;
+      grammar_feedback: string;
+      register_feedback: string;
+      rewrites: Array<{ style: string; zh: string; pinyin: string; explanation: string }>;
+      cached?: boolean;
+    };
+  }
+
+  async function generateStory(params: {
+    topic: string;
+    nativeLang?: string;
+    hskLevel?: number;
+    lengthSentences?: number;
+  }) {
+    const res = await raw.POST("/api/mandarin/stories/generate", {
+      body: {
+        topic: params.topic,
+        native_lang: params.nativeLang ?? "en",
+        hsk_level: params.hskLevel ?? 2,
+        length_sentences: params.lengthSentences ?? 5,
+      },
+    });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to generate story (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as {
+      id: string;
+      hsk_level: number;
+      topic: string;
+      title_zh: string;
+      title_en: string;
+      title_pt: string;
+      sentences: Array<{ simplified: string; traditional: string; pinyin: string; en?: string; pt?: string; translation?: string }>;
+    };
+  }
+
+  async function getPackManifest(tier: "starter" | "full") {
+    const res = await raw.GET("/api/mandarin/offline-pack/manifest", {
+      params: { query: { tier } },
+    });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to load pack manifest (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as {
+      tier: "starter" | "full";
+      version: string;
+      sha256: string;
+      size_bytes: number;
+      etag: string;
+    };
+  }
+
+  async function syncMandarinDelta(body: components["schemas"]["MandarinDeltaSyncRequest"]) {
+    const res = await raw.POST("/api/mandarin/sync", { body });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to sync Mandarin delta (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as {
+      ingested?: { review_logs?: number; writing_attempts?: number; queued_ai?: number };
+      study_items?: Array<Record<string, unknown>>;
+      queued_ai_results?: Array<{ client_id?: string | null; kind: string; result: unknown }>;
+    };
+  }
+
+  async function synthesizeMandarinAudio(text: string, speed = 1.0, voice?: string | null) {
+    const res = await raw.POST("/api/mandarin/audio", {
+      body: { text, speed, voice: voice ?? null },
+    });
+    if (!res.response.ok || res.data === undefined) {
+      throw new SpeakOnMobileError(
+        extractApiDetail(res.error, `Failed to synthesize audio (${res.response.status})`),
+        res.response.status,
+      );
+    }
+    return res.data as unknown as { audio_url: string; cached?: boolean };
+  }
+
   return {
     raw,
     submitTurnMultipart,
+    dissectSentence,
+    compareNuance,
+    coachComposition,
+    generateStory,
+    getPackManifest,
+    syncMandarinDelta,
+    synthesizeMandarinAudio,
     getRequestHeaders: () => {
       const out: Record<string, string> = {};
       const token = deps.getAccessToken();

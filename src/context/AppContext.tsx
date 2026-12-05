@@ -26,6 +26,8 @@ import {
   MobileOfflineCache,
   createExpoSqliteDriver,
 } from "@/storage/sqliteCache";
+import { downloadAndInstallMandarinPack, openOfflinePackDriver } from "@/storage/mandarinPack";
+import { MandarinOfflineStore, type MandarinPackManifestInfo } from "@/storage/mandarinStore";
 
 interface AppContextValue {
   isReady: boolean;
@@ -48,6 +50,12 @@ interface AppContextValue {
   setAppLanguage: (lang: "en" | "pt") => Promise<void>;
   api: SpeakOnMobileClient;
   cache: MobileOfflineCache;
+  mandarinStore: MandarinOfflineStore;
+  packInfo: MandarinPackManifestInfo | null;
+  pendingMandarinSyncCount: number;
+  refreshMandarinState: () => void;
+  downloadMandarinPack: (tier: "starter" | "full") => Promise<MandarinPackManifestInfo>;
+  flushMandarinSync: (force?: boolean) => Promise<number>;
   checkDesktopHealth: (overrideUrl?: string) => Promise<boolean>;
   configureUsbLoopback: (url?: string) => Promise<boolean>;
   claimLanPairing: (params: { serverUrl: string; code: string; deviceName: string }) => Promise<PairingClaimResponse>;
@@ -67,7 +75,9 @@ const DEFAULT_PROVIDERS: AuthProvidersResponse = {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [cache] = useState(() => new MobileOfflineCache(createExpoSqliteDriver()));
+  const [userDb] = useState(() => createExpoSqliteDriver());
+  const [cache] = useState(() => new MobileOfflineCache(userDb));
+  const [mandarinStore] = useState(() => new MandarinOfflineStore(userDb, openOfflinePackDriver()));
   const [isReady, setIsReady] = useState(false);
 
   const [serverUrl, setServerUrl] = useState(DEFAULT_LOOPBACK_SERVER_URL);
@@ -307,6 +317,77 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     cache.clearAll();
   }, [api, cache, handleSessionExpired]);
 
+  const [packInfo, setPackInfo] = useState<MandarinPackManifestInfo | null>(null);
+  const [pendingMandarinSyncCount, setPendingMandarinSyncCount] = useState(0);
+
+  const refreshMandarinState = useCallback(() => {
+    setPackInfo(mandarinStore.getPackInfo());
+    const counts = mandarinStore.getPendingQueueCounts();
+    setPendingMandarinSyncCount(counts.reviewLogs + counts.writingAttempts + counts.queuedAi);
+  }, [mandarinStore]);
+
+  const flushMandarinSync = useCallback(async (force = false): Promise<number> => {
+    const counts = mandarinStore.getPendingQueueCounts();
+    const totalPending = counts.reviewLogs + counts.writingAttempts + counts.queuedAi;
+    if (!accessTokenRef.current) {
+      setPendingMandarinSyncCount(totalPending);
+      return 0;
+    }
+    const payload = mandarinStore.buildSyncPayload();
+    if (
+      !force &&
+      payload.review_logs.length === 0 &&
+      payload.writing_attempts.length === 0 &&
+      payload.queued_ai_requests.length === 0
+    ) {
+      setPendingMandarinSyncCount(0);
+      return 0;
+    }
+    try {
+      const res = await api.syncMandarinDelta(payload);
+      mandarinStore.markSynced({
+        reviewLogIds: payload.review_logs.map((r) => r.id),
+        writingAttemptIds: payload.writing_attempts.map((w) => w.id),
+        queuedAiIds: payload.queued_ai_requests.map((q) => q.client_id ?? "").filter(Boolean),
+        queuedAiResults: res.queued_ai_results,
+        serverStudyItems: res.study_items,
+      });
+      refreshMandarinState();
+      return (
+        (res.ingested?.review_logs ?? 0) +
+        (res.ingested?.writing_attempts ?? 0) +
+        (res.ingested?.queued_ai ?? 0)
+      );
+    } catch {
+      refreshMandarinState();
+      return 0;
+    }
+  }, [api, mandarinStore, refreshMandarinState]);
+
+  const downloadMandarinPack = useCallback(
+    async (tier: "starter" | "full"): Promise<MandarinPackManifestInfo> => {
+      const token = accessTokenRef.current;
+      if (!token) {
+        throw new Error("Sign in before downloading the offline Mandarin SQLite pack.");
+      }
+      const manifest = await api.getPackManifest(tier);
+      const installed = await downloadAndInstallMandarinPack({
+        serverUrl,
+        tier: manifest.tier,
+        expectedSha256: manifest.sha256,
+        version: manifest.version,
+        sizeBytes: manifest.size_bytes,
+        accessToken: token,
+        deviceHeader: deviceHeaderRef.current,
+      });
+      mandarinStore.attachPackDriver(installed.driver);
+      mandarinStore.savePackInfo(installed.info);
+      refreshMandarinState();
+      return installed.info;
+    },
+    [api, mandarinStore, refreshMandarinState, serverUrl],
+  );
+
   useEffect(() => {
     let mounted = true;
     void (async () => {
@@ -319,6 +400,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (mounted) {
         setCachedSessions(cache.listSessions());
         setCachedAnalytics(cache.getAnalytics());
+        refreshMandarinState();
       }
 
       const stored = await loadStoredCredentials();
@@ -345,13 +427,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setProviders(probe.providers);
       if (probe.ok && stored.accessToken) {
         await syncAll();
+        await flushMandarinSync();
       }
     })();
 
     return () => {
       mounted = false;
     };
-  }, [cache, syncAll]);
+  }, [cache, flushMandarinSync, refreshMandarinState, syncAll]);
+
+  useEffect(() => {
+    if (isOnline && accessToken) {
+      void flushMandarinSync();
+    }
+  }, [accessToken, flushMandarinSync, isOnline]);
 
   const isPaired = Boolean(deviceHeader) || serverUrl.includes("127.0.0.1") || serverUrl.includes("localhost");
 
@@ -377,6 +466,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAppLanguage,
       api,
       cache,
+      mandarinStore,
+      packInfo,
+      pendingMandarinSyncCount,
+      refreshMandarinState,
+      downloadMandarinPack,
+      flushMandarinSync,
       checkDesktopHealth,
       configureUsbLoopback,
       claimLanPairing,
@@ -406,6 +501,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAppLanguage,
       api,
       cache,
+      mandarinStore,
+      packInfo,
+      pendingMandarinSyncCount,
+      refreshMandarinState,
+      downloadMandarinPack,
+      flushMandarinSync,
       checkDesktopHealth,
       configureUsbLoopback,
       claimLanPairing,

@@ -8,3 +8,4 @@ Third-Party Offline Datasets & Packages (downloaded/synced at runtime or build t
 - Make Me a Hanzi (Arphic Public License / LGPL)
 - complete-hsk-vocabulary (drkameleon, MIT)
 - ts-fsrs (MIT)
+- hanzi-writer (MIT geometric stroke matching reference & Make Me a Hanzi coordinate conventions)
