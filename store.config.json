@@ -1,0 +1,56 @@
+{
+  "configVersion": 0,
+  "apple": {
+    "categories": ["EDUCATION", "PRODUCTIVITY"],
+    "copyright": "2026 Aldeon",
+    "version": "1.0",
+    "info": {
+      "en-US": {
+        "title": "SpeakOn AI",
+        "subtitle": "Offline Voice Language Coach",
+        "promoText": "Practice speaking languages privately on-device with local Whisper STT, Llama coaching, and FSRS-5 spaced repetition.",
+        "description": "SpeakOn AI is a private, 100% offline-first voice language tutor that runs directly on your device.\n\nNo account, no login, and no monthly API keys required.\n\nKEY FEATURES:\n- Live Voice Practice: Hold to speak (Push-to-Talk) or use Hands-Free turn detection with instant feedback.\n- On-Device AI Models: Uses local Whisper speech recognition, Llama language models, and system speech synthesis so conversations never leave your phone.\n- Real-Time Pronunciation & Grammar Coach: Get concise corrections, natural phrasing alternatives, and CEFR-aligned tips.\n- Mandarin Tone & Pinyin Breakdown: Automatic color-coded Pinyin syllables and tone analysis.\n- FSRS-5 Spaced Repetition: Save useful sentences to your local SQLite phrasebook and review them before you forget.\n- Multi-Language Support: Practice English, Mandarin Chinese, Spanish, French, German, Japanese, and Portuguese.",
+        "keywords": [
+          "language",
+          "speaking",
+          "offline ai",
+          "mandarin",
+          "pinyin",
+          "pronunciation",
+          "voice tutor",
+          "flashcards",
+          "whisper"
+        ],
+        "releaseNotes": "Initial 1.0 release with 100% on-device Whisper STT, Llama AI coaching, FSRS-5 phrasebook, and offline Mandarin Pinyin tone analysis.",
+        "marketingUrl": "https://aldeon.app/speakon",
+        "supportUrl": "https://aldeon.app/speakon/support",
+        "privacyPolicyUrl": "https://aldeon.app/speakon/privacy"
+      },
+      "pt-BR": {
+        "title": "SpeakOn AI",
+        "subtitle": "Tutor de Idiomas por Voz IA",
+        "promoText": "Pratique conversação offline no próprio aparelho com Whisper local, modelos Llama e repetição espaçada FSRS-5.",
+        "description": "SpeakOn AI é um tutor de idiomas por voz privado e 100% focado em execução local no seu aparelho.\n\nSem cadastro, sem login e sem chaves ou assinaturas na nuvem.\n\nPRINCIPAIS RECURSOS:\n- Prática por Voz ao Vivo: Segure para falar (Push-to-Talk) ou use o modo Mãos Livres com resposta imediata.\n- IA no Aparelho: Reconhecimento de fala Whisper e modelos de linguagem locais mantêm seu áudio e histórico exclusivamente no celular.\n- Tutor em Tempo Real: Receba correções curtas de gramática, alternativas naturais e dicas por nível CEFR.\n- Mandarim e Tons de Pinyin: Separação silábica colorida por tom para destravar sua pronúncia.\n- Repetição Espaçada FSRS-5: Salve frases no banco SQLite local e revise no momento ideal.\n- Vários Idiomas: Pratique Inglês, Mandarim, Espanhol, Francês, Alemão, Japonês e Português.",
+        "keywords": [
+          "idiomas",
+          "conversação",
+          "ia offline",
+          "mandarim",
+          "pinyin",
+          "pronúncia",
+          "tutor de voz",
+          "inglês",
+          "estudo"
+        ],
+        "releaseNotes": "Versão inicial 1.0 com Whisper STT local, tutor IA offline no aparelho, baralho FSRS-5 e análise de tons em Mandarim.",
+        "marketingUrl": "https://aldeon.app/speakon",
+        "supportUrl": "https://aldeon.app/speakon/support",
+        "privacyPolicyUrl": "https://aldeon.app/speakon/privacy"
+      }
+    },
+    "review": {
+      "demoRequired": false,
+      "notes": "SpeakOn AI runs 100% locally on-device with no login, account creation, or backend server required. Grant Microphone access when prompted, choose a language track in Coach, or open Settings -> On-Device AI Models to download an open-weight Whisper or Llama GGUF model directly via HTTPS."
+    }
+  }
+}
