@@ -1,50 +1,29 @@
 import { router } from "expo-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { TurnResponse } from "@/api/client";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useApp } from "@/context/AppContext";
+import type { MessageTurn } from "@/types/domain";
 
 export default function HistoryScreen() {
   const { t } = useTranslation();
-  const { cachedSessions, isOnline, api, cache, syncAll, syncSessionTurns } = useApp();
+  const { db, sessions, refreshSessions, refreshAnalytics } = useApp();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [cachedTurns, setCachedTurns] = useState<TurnResponse[]>([]);
-  const [syncing, setSyncing] = useState(false);
+  const [turns, setTurns] = useState<MessageTurn[]>([]);
 
-  const handleInspect = async (sessionId: string) => {
+  const handleInspect = (sessionId: string) => {
     setSelectedId(sessionId);
-    setCachedTurns(cache.listTurns(sessionId));
-    if (isOnline) {
-      await syncSessionTurns(sessionId);
-      setCachedTurns(cache.listTurns(sessionId));
-    }
+    setTurns(db.listTurns(sessionId));
   };
 
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      await syncAll();
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleDelete = async (sessionId: string) => {
-    if (!isOnline) return;
-    const { response } = await api.raw.DELETE("/api/sessions/{session_id}", {
-      params: { path: { session_id: sessionId } },
-    });
-    if (!response.ok) {
-      Alert.alert(t("history.title"), "Failed to delete session");
-      return;
-    }
-    cache.deleteSession(sessionId);
+  const handleDelete = (sessionId: string) => {
+    db.deleteSession(sessionId);
     if (selectedId === sessionId) {
       setSelectedId(null);
-      setCachedTurns([]);
+      setTurns([]);
     }
-    await syncAll();
+    refreshSessions();
+    refreshAnalytics();
   };
 
   return (
@@ -54,21 +33,14 @@ export default function HistoryScreen() {
           <Text style={styles.title}>{t("history.title")}</Text>
           <Text style={styles.subtitle}>{t("history.subtitle")}</Text>
         </View>
-        <Pressable
-          style={styles.syncBtn}
-          disabled={!isOnline || syncing}
-          onPress={() => void handleSync()}
-        >
-          <Text style={styles.btnText}>{t("history.syncBtn")}</Text>
-        </Pressable>
       </View>
 
-      {cachedSessions.length === 0 ? (
+      {sessions.length === 0 ? (
         <View style={styles.card}>
           <Text style={styles.muted}>{t("history.empty")}</Text>
         </View>
       ) : (
-        cachedSessions.map((sess) => {
+        sessions.map((sess) => {
           const isOpen = selectedId === sess.id;
           return (
             <View key={sess.id} style={styles.card}>
@@ -78,7 +50,7 @@ export default function HistoryScreen() {
               </Text>
 
               <View style={styles.btnRow}>
-                <Pressable style={styles.secBtn} onPress={() => void handleInspect(sess.id)}>
+                <Pressable style={styles.secBtn} onPress={() => handleInspect(sess.id)}>
                   <Text style={styles.secText}>{t("history.inspectBtn")}</Text>
                 </Pressable>
                 <Pressable
@@ -89,19 +61,17 @@ export default function HistoryScreen() {
                 >
                   <Text style={styles.btnText}>{t("history.resumeBtn")}</Text>
                 </Pressable>
-                {isOnline && (
-                  <Pressable style={styles.delBtn} onPress={() => void handleDelete(sess.id)}>
-                    <Text style={styles.delText}>{t("common.delete")}</Text>
-                  </Pressable>
-                )}
+                <Pressable style={styles.delBtn} onPress={() => handleDelete(sess.id)}>
+                  <Text style={styles.delText}>{t("common.delete")}</Text>
+                </Pressable>
               </View>
 
               {isOpen && (
                 <View style={styles.turnList}>
                   <Text style={styles.meta}>
-                    {t("history.turnsCount", { count: cachedTurns.length })}
+                    {t("history.turnsCount", { count: turns.length })}
                   </Text>
-                  {cachedTurns.map((turn) => (
+                  {turns.map((turn) => (
                     <View key={turn.id} style={styles.turnBox}>
                       <Text style={styles.userLine}>{turn.user_text}</Text>
                       <Text style={styles.tutorLine}>{turn.assistant_reply}</Text>
@@ -123,7 +93,6 @@ const styles = StyleSheet.create({
   headerRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "800" },
   subtitle: { color: "#94A3B8", fontSize: 12, marginTop: 4 },
-  syncBtn: { backgroundColor: "#6366F1", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
   card: {
     backgroundColor: "#090F22",
     borderColor: "#1E293B",

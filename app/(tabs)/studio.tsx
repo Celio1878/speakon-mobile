@@ -1,5 +1,6 @@
+import { setAudioModeAsync } from "expo-audio";
 import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -10,11 +11,6 @@ import {
   Text,
   View,
 } from "react-native";
-import {
-  MobileAudioPlaybackQueue,
-  configureMobileAudioRouting,
-  downloadAuthenticatedClip,
-} from "@/audio/voiceTransport";
 import { FoundationsView } from "@/components/studio/FoundationsView";
 import { LabView } from "@/components/studio/LabView";
 import { ReadView } from "@/components/studio/ReadView";
@@ -32,46 +28,38 @@ export default function MandarinStudioScreen() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<{ tab?: string; char?: string; text?: string }>();
   const {
-    serverUrl,
-    isOnline,
-    accessToken,
     settings,
+    hasActiveLlm,
+    orchestrator,
+    tts,
     appLanguage,
     useEarpiece,
-    api,
     mandarinStore,
     packInfo,
-    pendingMandarinSyncCount,
     refreshMandarinState,
     downloadMandarinPack,
-    flushMandarinSync,
+    importMandarinPackFile,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<StudioSubTab>("foundations");
   const [scriptMode, setScriptMode] = useState<"simplified" | "traditional">(
-    settings?.script === "traditional" ? "traditional" : "simplified",
+    settings.script === "traditional" ? "traditional" : "simplified",
   );
   const [fadeMode, setFadeMode] = useState<StudioPinyinFadeMode>("full");
   const [selectedChar, setSelectedChar] = useState<string>("十");
   const [labInitialText, setLabInitialText] = useState<string | undefined>(undefined);
   const [isDrawing, setIsDrawing] = useState(false);
   const [downloadingTier, setDownloadingTier] = useState<"starter" | "full" | null>(null);
-  const [syncing, setSyncing] = useState(false);
-
-  const playbackQueueRef = useRef<MobileAudioPlaybackQueue | null>(null);
-  if (!playbackQueueRef.current) {
-    playbackQueueRef.current = new MobileAudioPlaybackQueue();
-  }
 
   useEffect(() => {
-    void configureMobileAudioRouting({ allowsRecording: false, useEarpiece });
+    void setAudioModeAsync({
+      playsInSilentMode: true,
+      allowsRecording: false,
+      interruptionMode: "doNotMix",
+      shouldPlayInBackground: false,
+      shouldRouteThroughEarpiece: useEarpiece,
+    }).catch(() => undefined);
   }, [useEarpiece]);
-
-  useEffect(() => {
-    return () => {
-      playbackQueueRef.current?.stopAll();
-    };
-  }, []);
 
   useEffect(() => {
     if (params.tab && (VALID_TABS as string[]).includes(params.tab)) {
@@ -87,14 +75,10 @@ export default function MandarinStudioScreen() {
     }
   }, [params.char, params.tab, params.text]);
 
-  const isPt = appLanguage === "pt" || (settings?.native_lang ?? "").startsWith("pt");
-  const nativeLang = settings?.native_lang ?? (appLanguage === "pt" ? "pt-BR" : "en");
+  const isPt = appLanguage === "pt" || settings.native_lang.startsWith("pt");
+  const nativeLang = settings.native_lang ?? (appLanguage === "pt" ? "pt-BR" : "en");
 
   const handleDownloadPack = async (tier: "starter" | "full") => {
-    if (!isOnline || !accessToken) {
-      Alert.alert(t("studio.title"), t("talk.authPrompt"));
-      return;
-    }
     setDownloadingTier(tier);
     try {
       await downloadMandarinPack(tier);
@@ -106,33 +90,25 @@ export default function MandarinStudioScreen() {
     }
   };
 
-  const handleManualSync = async (): Promise<number> => {
-    setSyncing(true);
+  const handleImportPack = async () => {
     try {
-      return await flushMandarinSync(true);
-    } finally {
-      setSyncing(false);
+      const info = await importMandarinPackFile();
+      if (info) {
+        Alert.alert(t("studio.title"), t("studio.packReadyAlert"));
+      }
+    } catch (err) {
+      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Import failed");
     }
   };
 
-  const handleSpeakText = async (zh: string) => {
+  const handleSpeakText = (zh: string) => {
     const clean = zh.trim();
     if (!clean) return;
-    if (!isOnline || !accessToken) {
-      Alert.alert(t("studio.title"), t("talk.offlineNotice"));
-      return;
-    }
-    try {
-      const res = await api.synthesizeMandarinAudio(clean, settings?.tts_speed ?? 1.0);
-      const localUri = await downloadAuthenticatedClip({
-        baseUrl: serverUrl,
-        audioPath: res.audio_url,
-        headers: api.getRequestHeaders(),
-      });
-      playbackQueueRef.current?.enqueueUri(localUri);
-    } catch (err) {
-      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Audio unavailable");
-    }
+    tts.speak(clean, {
+      language: "zh",
+      rate: settings.tts_speed,
+      interrupt: true,
+    });
   };
 
   const handlePracticeTalk = (zh: string) => {
@@ -160,14 +136,9 @@ export default function MandarinStudioScreen() {
         <Text style={s.muted}>{t("studio.subtitle")}</Text>
       </View>
 
-      {/* Offline Pack & Sync Bar */}
+      {/* Offline Pack Card */}
       <View style={s.card}>
-        <View style={s.rowBetween}>
-          <Text style={s.cardTitle}>{t("studio.packCardTitle")}</Text>
-          {pendingMandarinSyncCount > 0 ? (
-            <Text style={s.warnText}>{t("studio.syncPending", { count: pendingMandarinSyncCount })}</Text>
-          ) : null}
-        </View>
+        <Text style={s.cardTitle}>{t("studio.packCardTitle")}</Text>
         <Text style={s.muted}>
           {packInfo
             ? t("studio.packInstalled", { tier: packInfo.tier, version: packInfo.version })
@@ -180,26 +151,14 @@ export default function MandarinStudioScreen() {
           </View>
         ) : (
           <View style={s.row}>
-            <Pressable
-              style={[s.primaryBtn, (!isOnline || !accessToken) && { opacity: 0.5 }]}
-              disabled={!isOnline || !accessToken}
-              onPress={() => void handleDownloadPack("starter")}
-            >
+            <Pressable style={s.primaryBtn} onPress={() => void handleDownloadPack("starter")}>
               <Text style={s.btnText}>{t("studio.downloadStarterBtn")}</Text>
             </Pressable>
-            <Pressable
-              style={[s.secondaryBtn, (!isOnline || !accessToken) && { opacity: 0.5 }]}
-              disabled={!isOnline || !accessToken}
-              onPress={() => void handleDownloadPack("full")}
-            >
+            <Pressable style={s.secondaryBtn} onPress={() => void handleDownloadPack("full")}>
               <Text style={s.chipText}>{t("studio.downloadFullBtn")}</Text>
             </Pressable>
-            <Pressable
-              style={[s.secondaryBtn, (!isOnline || !accessToken || syncing) && { opacity: 0.5 }]}
-              disabled={!isOnline || !accessToken || syncing}
-              onPress={() => void handleManualSync()}
-            >
-              <Text style={s.chipText}>{t("studio.syncNowBtn")}</Text>
+            <Pressable style={s.secondaryBtn} onPress={() => void handleImportPack()}>
+              <Text style={s.chipText}>{t("studio.importPackBtn")}</Text>
             </Pressable>
           </View>
         )}
@@ -233,12 +192,11 @@ export default function MandarinStudioScreen() {
         ))}
       </ScrollView>
 
-      {/* Active View */}
       {activeTab === "foundations" && (
         <FoundationsView
           store={mandarinStore}
           isPt={isPt}
-          onSpeakText={(zh) => void handleSpeakText(zh)}
+          onSpeakText={handleSpeakText}
           onPracticeTalk={handlePracticeTalk}
         />
       )}
@@ -249,7 +207,7 @@ export default function MandarinStudioScreen() {
           initialChar={selectedChar}
           scriptMode={scriptMode}
           onAttemptRecorded={refreshMandarinState}
-          onSpeakText={(zh) => void handleSpeakText(zh)}
+          onSpeakText={handleSpeakText}
           onPracticeTalk={handlePracticeTalk}
           onDrawStateChange={setIsDrawing}
         />
@@ -258,18 +216,18 @@ export default function MandarinStudioScreen() {
       {activeTab === "read" && (
         <ReadView
           store={mandarinStore}
-          api={api}
-          isOnline={isOnline}
-          accessToken={accessToken}
+          orchestrator={orchestrator}
+          hasActiveLlm={hasActiveLlm}
           isPt={isPt}
           nativeLang={nativeLang}
           scriptMode={scriptMode}
           fadeMode={fadeMode}
+          onOpenModels={() => router.push("/models")}
           onOpenCharWrite={(ch) => {
             setSelectedChar(ch);
             setActiveTab("write");
           }}
-          onSpeakText={(zh) => void handleSpeakText(zh)}
+          onSpeakText={handleSpeakText}
           onPracticeTalk={handlePracticeTalk}
         />
       )}
@@ -277,18 +235,17 @@ export default function MandarinStudioScreen() {
       {activeTab === "lab" && (
         <LabView
           store={mandarinStore}
-          api={api}
-          isOnline={isOnline}
-          accessToken={accessToken}
+          orchestrator={orchestrator}
+          hasActiveLlm={hasActiveLlm}
           isPt={isPt}
           nativeLang={nativeLang}
           initialText={labInitialText}
-          onQueueChanged={refreshMandarinState}
+          onOpenModels={() => router.push("/models")}
           onOpenCharWrite={(ch) => {
             setSelectedChar(ch);
             setActiveTab("write");
           }}
-          onSpeakText={(zh) => void handleSpeakText(zh)}
+          onSpeakText={handleSpeakText}
           onPracticeTalk={handlePracticeTalk}
         />
       )}
@@ -296,15 +253,12 @@ export default function MandarinStudioScreen() {
       {activeTab === "review" && (
         <ReviewView
           store={mandarinStore}
-          pendingCount={pendingMandarinSyncCount}
-          isOnline={isOnline}
-          onSyncNow={handleManualSync}
           onReviewRecorded={refreshMandarinState}
           onOpenCharWrite={(ch) => {
             setSelectedChar(ch);
             setActiveTab("write");
           }}
-          onSpeakText={(zh) => void handleSpeakText(zh)}
+          onSpeakText={handleSpeakText}
         />
       )}
     </ScrollView>

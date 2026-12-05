@@ -12,7 +12,7 @@ import {
 } from "@/data/mandarinStarterFallback";
 import { parseCardJson, scheduleNextFsrsCard } from "@/lib/localFsrs";
 import type { StrokeIndexCandidate, StrokePolyline } from "@/lib/strokeMatcher";
-import type { SqliteDriver } from "@/storage/offlineCache";
+import type { SqliteDriver } from "@/storage/sqliteTypes";
 
 export interface LocalStudyCardRow {
   id: string;
@@ -93,15 +93,9 @@ CREATE TABLE IF NOT EXISTS local_writing_attempts (
   synced INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS local_queued_ai_requests (
-  id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  text TEXT,
-  words_json TEXT NOT NULL DEFAULT '[]',
-  native_lang TEXT NOT NULL DEFAULT 'en',
-  hsk_level INTEGER NOT NULL DEFAULT 2,
-  created_at TEXT NOT NULL,
-  synced INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS local_cached_ai_results (
@@ -137,7 +131,7 @@ export class MandarinOfflineStore {
 
   getPackInfo(): MandarinPackManifestInfo | null {
     const row = this.userDb.getFirstSync<{ value: string }>(
-      "SELECT value FROM sync_meta WHERE key = 'mandarin_pack_manifest'",
+      "SELECT value FROM app_meta WHERE key = 'mandarin_pack_manifest'",
     );
     if (!row) return null;
     try {
@@ -149,7 +143,7 @@ export class MandarinOfflineStore {
 
   savePackInfo(info: MandarinPackManifestInfo): void {
     this.userDb.runSync(
-      `INSERT INTO sync_meta (key, value) VALUES ('mandarin_pack_manifest', ?)
+      `INSERT INTO app_meta (key, value) VALUES ('mandarin_pack_manifest', ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       [JSON.stringify(info)],
     );
@@ -537,145 +531,7 @@ export class MandarinOfflineStore {
     return id;
   }
 
-  enqueueOfflineAiRequest(params: {
-    kind: "dissect" | "nuance" | "compose";
-    text?: string;
-    words?: string[];
-    nativeLang: string;
-    hskLevel?: number;
-  }): string {
-    const id = generateClientUuid();
-    this.userDb.runSync(
-      `INSERT INTO local_queued_ai_requests
-       (id, kind, text, words_json, native_lang, hsk_level, created_at, synced)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-      [
-        id,
-        params.kind,
-        params.text ?? null,
-        JSON.stringify(params.words ?? []),
-        params.nativeLang,
-        params.hskLevel ?? 2,
-        new Date().toISOString(),
-      ],
-    );
-    return id;
-  }
-
-  getPendingQueueCounts(): { reviewLogs: number; writingAttempts: number; queuedAi: number } {
-    const r = this.userDb.getFirstSync<{ cnt: number }>(
-      "SELECT COUNT(*) as cnt FROM local_fsrs_review_logs WHERE synced = 0",
-    );
-    const w = this.userDb.getFirstSync<{ cnt: number }>(
-      "SELECT COUNT(*) as cnt FROM local_writing_attempts WHERE synced = 0",
-    );
-    const q = this.userDb.getFirstSync<{ cnt: number }>(
-      "SELECT COUNT(*) as cnt FROM local_queued_ai_requests WHERE synced = 0",
-    );
-    return {
-      reviewLogs: r?.cnt ?? 0,
-      writingAttempts: w?.cnt ?? 0,
-      queuedAi: q?.cnt ?? 0,
-    };
-  }
-
-  buildSyncPayload() {
-    const reviewRows = this.userDb.getAllSync<{
-      id: string;
-      item_type: "hanzi" | "writing" | "vocab" | "grammar" | "nuance";
-      target_key: string;
-      rating: number;
-      review_duration_ms: number;
-      reviewed_at: string;
-      hsk_level: number;
-    }>("SELECT id, item_type, target_key, rating, review_duration_ms, reviewed_at, hsk_level FROM local_fsrs_review_logs WHERE synced = 0");
-
-    const attemptRows = this.userDb.getAllSync<{
-      id: string;
-      char: string;
-      mode: "guided" | "ghost" | "blind";
-      accuracy_score: number;
-      mistakes_count: number;
-      strokes_completed: number;
-      duration_ms: number;
-      created_at: string;
-    }>("SELECT id, char, mode, accuracy_score, mistakes_count, strokes_completed, duration_ms, created_at FROM local_writing_attempts WHERE synced = 0");
-
-    const aiRows = this.userDb.getAllSync<{
-      id: string;
-      kind: "dissect" | "nuance" | "compose";
-      text: string | null;
-      words_json: string;
-      native_lang: string;
-      hsk_level: number;
-    }>("SELECT id, kind, text, words_json, native_lang, hsk_level FROM local_queued_ai_requests WHERE synced = 0");
-
-    return {
-      review_logs: reviewRows,
-      writing_attempts: attemptRows,
-      queued_ai_requests: aiRows.map((a) => ({
-        client_id: a.id,
-        kind: a.kind,
-        text: a.text,
-        words: JSON.parse(a.words_json || "[]") as string[],
-        native_lang: a.native_lang,
-        hsk_level: a.hsk_level,
-        fast: false,
-      })),
-    };
-  }
-
-  markSynced(params: {
-    reviewLogIds: string[];
-    writingAttemptIds: string[];
-    queuedAiIds: string[];
-    queuedAiResults?: { client_id?: string | null; kind: string; result: unknown }[];
-    serverStudyItems?: Array<Record<string, unknown>>;
-  }): void {
-    for (const id of params.reviewLogIds) {
-      this.userDb.runSync("UPDATE local_fsrs_review_logs SET synced = 1 WHERE id = ?", [id]);
-    }
-    for (const id of params.writingAttemptIds) {
-      this.userDb.runSync("UPDATE local_writing_attempts SET synced = 1 WHERE id = ?", [id]);
-    }
-    for (const id of params.queuedAiIds) {
-      this.userDb.runSync("UPDATE local_queued_ai_requests SET synced = 1 WHERE id = ?", [id]);
-    }
-    for (const item of params.queuedAiResults ?? []) {
-      const key = item.client_id ?? generateClientUuid();
-      this.userDb.runSync(
-        `INSERT INTO local_cached_ai_results (cache_key, kind, result_json, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(cache_key) DO UPDATE SET result_json = excluded.result_json, updated_at = excluded.updated_at`,
-        [key, item.kind, JSON.stringify(item.result), new Date().toISOString()],
-      );
-    }
-    for (const item of params.serverStudyItems ?? []) {
-      const targetKey = typeof item.target_key === "string" ? item.target_key : "";
-      const dueAt = typeof item.due_at === "string" ? item.due_at : "";
-      if (!targetKey || !dueAt) continue;
-      const itemType = typeof item.item_type === "string" ? item.item_type : "hanzi";
-      const hskLevel = typeof item.hsk_level === "number" ? item.hsk_level : 1;
-      const reps = typeof item.reps === "number" ? item.reps : 0;
-      const lapses = typeof item.lapses === "number" ? item.lapses : 0;
-      const state = typeof item.state === "string" ? item.state : "review";
-      const updatedAt = typeof item.updated_at === "string" ? item.updated_at : new Date().toISOString();
-      this.userDb.runSync(
-        `INSERT INTO local_mandarin_study_items
-         (target_key, item_type, hsk_level, card_state_json, due_at, reps, lapses, state, updated_at)
-         VALUES (?, ?, ?, '{}', ?, ?, ?, ?, ?)
-         ON CONFLICT(target_key) DO UPDATE SET
-           due_at = excluded.due_at,
-           reps = excluded.reps,
-           lapses = excluded.lapses,
-           state = excluded.state,
-           updated_at = excluded.updated_at`,
-        [targetKey, itemType, hskLevel, dueAt, reps, lapses, state, updatedAt],
-      );
-    }
-  }
-
-  saveCachedAiResult(cacheKey: string, kind: "dissect" | "nuance" | "compose", result: unknown): void {
+  saveCachedAiResult(cacheKey: string, kind: "dissect" | "nuance" | "compose" | "story", result: unknown): void {
     this.userDb.runSync(
       `INSERT INTO local_cached_ai_results (cache_key, kind, result_json, updated_at)
        VALUES (?, ?, ?, ?)
@@ -684,7 +540,7 @@ export class MandarinOfflineStore {
     );
   }
 
-  listCachedAiResults(kind?: "dissect" | "nuance" | "compose"): Array<{
+  listCachedAiResults(kind?: "dissect" | "nuance" | "compose" | "story"): Array<{
     cache_key: string;
     kind: string;
     result: Record<string, unknown>;
@@ -703,29 +559,6 @@ export class MandarinOfflineStore {
       kind: r.kind,
       result: JSON.parse(r.result_json || "{}") as Record<string, unknown>,
       updated_at: r.updated_at,
-    }));
-  }
-
-  listQueuedAiRequests(): QueuedAiRequestItem[] {
-    const rows = this.userDb.getAllSync<{
-      id: string;
-      kind: "dissect" | "nuance" | "compose";
-      text: string | null;
-      words_json: string;
-      native_lang: string;
-      hsk_level: number;
-      created_at: string;
-    }>(
-      "SELECT id, kind, text, words_json, native_lang, hsk_level, created_at FROM local_queued_ai_requests WHERE synced = 0 ORDER BY created_at DESC",
-    );
-    return rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      text: r.text,
-      words: JSON.parse(r.words_json || "[]") as string[],
-      native_lang: r.native_lang,
-      hsk_level: r.hsk_level,
-      created_at: r.created_at,
     }));
   }
 }

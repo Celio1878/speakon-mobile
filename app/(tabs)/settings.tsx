@@ -3,79 +3,85 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useApp } from "@/context/AppContext";
-import { SPEAKON_LANGUAGES } from "@/lib/languages";
+import { SPEAKON_LANGUAGES, type SpeakOnLangCode } from "@/lib/languages";
+
+const SPEED_OPTIONS = [0.8, 1.0, 1.2] as const;
 
 export default function SettingsScreen() {
   const { t } = useTranslation();
   const {
-    serverUrl,
-    isOnline,
-    user,
     settings,
+    updateSettings,
+    installedModels,
     appLanguage,
     setAppLanguage,
-    api,
-    syncAll,
-    logout,
-    deleteAccount,
+    exportBackup,
+    importBackup,
+    resetAllProgress,
   } = useApp();
 
-  const [targetLang, setTargetLang] = useState("en");
-  const [nativeLang, setNativeLang] = useState("pt-BR");
-  const [script, setScript] = useState("simplified");
-  const [handsFree, setHandsFree] = useState(false);
+  const [targetLang, setTargetLang] = useState<SpeakOnLangCode>(settings.target_lang);
+  const [nativeLang, setNativeLang] = useState<"en" | "pt-BR">(settings.native_lang);
+  const [script, setScript] = useState<"simplified" | "traditional">(settings.script);
+  const [ttsSpeed, setTtsSpeed] = useState<number>(settings.tts_speed || 1.0);
+  const [handsFree, setHandsFree] = useState<boolean>(settings.hands_free);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (settings) {
-      setTargetLang(settings.target_lang);
-      setNativeLang(settings.native_lang);
-      setScript(settings.script);
-      setHandsFree(settings.hands_free);
-    }
+    setTargetLang(settings.target_lang);
+    setNativeLang(settings.native_lang);
+    setScript(settings.script);
+    setTtsSpeed(settings.tts_speed || 1.0);
+    setHandsFree(settings.hands_free);
   }, [settings]);
 
-  const handleSavePrefs = async () => {
-    if (!isOnline || !user) return;
+  const handleSavePrefs = () => {
+    updateSettings({
+      native_lang: nativeLang,
+      target_lang: targetLang,
+      script,
+      tts_speed: ttsSpeed,
+      hands_free: handsFree,
+    });
+    Alert.alert(t("settings.title"), t("settings.prefsSaved"));
+  };
+
+  const handleExport = async () => {
     setBusy(true);
     try {
-      const { response } = await api.raw.PATCH("/api/me/settings", {
-        body: {
-          native_lang: nativeLang,
-          target_lang: targetLang,
-          script,
-          hands_free: handsFree,
-        },
-      });
-      if (!response.ok) {
-        Alert.alert(t("settings.title"), "Failed to save settings");
-        return;
+      await exportBackup();
+    } catch (err) {
+      Alert.alert(t("settings.title"), err instanceof Error ? err.message : "Export failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImport = async () => {
+    setBusy(true);
+    try {
+      const summary = await importBackup();
+      if (summary) {
+        Alert.alert(
+          t("settings.title"),
+          t("settings.importSuccess", { sessions: summary.sessions, turns: summary.turns }),
+        );
       }
-      await syncAll();
-      Alert.alert(t("settings.title"), t("settings.prefsSaved"));
+    } catch (err) {
+      Alert.alert(t("settings.title"), err instanceof Error ? err.message : "Import failed");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSync = async () => {
-    setBusy(true);
-    try {
-      await syncAll();
-      Alert.alert(t("settings.title"), t("settings.syncDone"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteAccount = () => {
-    Alert.alert(t("settings.deleteConfirmTitle"), t("settings.deleteConfirmBody"), [
+  const handleResetData = () => {
+    Alert.alert(t("settings.resetConfirmTitle"), t("settings.resetConfirmBody"), [
       { text: t("common.cancel"), style: "cancel" },
       {
         text: t("common.delete"),
         style: "destructive",
         onPress: () => {
-          void deleteAccount().then(() => router.replace("/pair"));
+          void resetAllProgress();
         },
       },
     ]);
@@ -101,106 +107,112 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      {/* Desktop Pairing */}
+      {/* On-Device AI Models */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>{t("settings.serverSection")}</Text>
-        <Text style={styles.mono}>{`${serverUrl} · ${isOnline ? t("common.online") : t("common.offline")}`}</Text>
-        <Pressable style={styles.secondaryBtn} onPress={() => router.push("/pair")}>
-          <Text style={styles.btnText}>{t("settings.rePairBtn")}</Text>
+        <Text style={styles.sectionTitle}>{t("settings.modelsSection")}</Text>
+        <Text style={styles.mono}>
+          {t("settings.modelsStatus", {
+            tier: settings.active_tier.toUpperCase(),
+            count: installedModels.length,
+          })}
+        </Text>
+        <Pressable style={styles.secondaryBtn} onPress={() => router.push("/models")}>
+          <Text style={styles.btnText}>{t("settings.manageModelsBtn")}</Text>
         </Pressable>
       </View>
 
-      {/* Preferences */}
-      {user && (
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>{t("settings.prefsSection")}</Text>
-          <Text style={styles.mono}>{user.email}</Text>
+      {/* Study Preferences */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>{t("settings.prefsSection")}</Text>
 
-          <Text style={styles.label}>{t("settings.nativeLang")}</Text>
-          <View style={styles.row}>
-            {(["pt-BR", "en"] as const).map((n) => (
-              <Pressable
-                key={n}
-                style={[styles.chip, nativeLang === n && styles.chipActive]}
-                onPress={() => setNativeLang(n)}
-              >
-                <Text style={styles.chipText}>{n}</Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <Text style={styles.label}>{t("settings.targetLang")}</Text>
-          <View style={styles.rowWrap}>
-            {SPEAKON_LANGUAGES.map((l) => (
-              <Pressable
-                key={l.code}
-                style={[styles.chip, targetLang === l.code && styles.chipActive]}
-                onPress={() => setTargetLang(l.code)}
-              >
-                <Text style={styles.chipText}>
-                  {appLanguage === "pt" ? l.labelPt : l.labelEn}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <Text style={styles.label}>{t("settings.scriptLabel")}</Text>
-          <View style={styles.row}>
+        <Text style={styles.label}>{t("settings.nativeLang")}</Text>
+        <View style={styles.row}>
+          {(["pt-BR", "en"] as const).map((n) => (
             <Pressable
-              style={[styles.chip, script === "simplified" && styles.chipActive]}
-              onPress={() => setScript("simplified")}
+              key={n}
+              style={[styles.chip, nativeLang === n && styles.chipActive]}
+              onPress={() => setNativeLang(n)}
             >
-              <Text style={styles.chipText}>{t("settings.simplified")}</Text>
+              <Text style={styles.chipText}>{n}</Text>
             </Pressable>
+          ))}
+        </View>
+
+        <Text style={styles.label}>{t("settings.targetLang")}</Text>
+        <View style={styles.rowWrap}>
+          {SPEAKON_LANGUAGES.map((l) => (
             <Pressable
-              style={[styles.chip, script === "traditional" && styles.chipActive]}
-              onPress={() => setScript("traditional")}
+              key={l.code}
+              style={[styles.chip, targetLang === l.code && styles.chipActive]}
+              onPress={() => setTargetLang(l.code)}
             >
-              <Text style={styles.chipText}>{t("settings.traditional")}</Text>
+              <Text style={styles.chipText}>
+                {appLanguage === "pt" ? l.labelPt : l.labelEn}
+              </Text>
             </Pressable>
-          </View>
+          ))}
+        </View>
 
-          <View style={styles.switchRow}>
-            <Text style={styles.label}>{t("settings.handsFreeDefault")}</Text>
-            <Switch value={handsFree} onValueChange={setHandsFree} />
-          </View>
-
+        <Text style={styles.label}>{t("settings.scriptLabel")}</Text>
+        <View style={styles.row}>
           <Pressable
-            style={styles.primaryBtn}
-            disabled={busy || !isOnline}
-            onPress={() => void handleSavePrefs()}
+            style={[styles.chip, script === "simplified" && styles.chipActive]}
+            onPress={() => setScript("simplified")}
           >
-            <Text style={styles.btnText}>{t("settings.savePrefsBtn")}</Text>
+            <Text style={styles.chipText}>{t("settings.simplified")}</Text>
           </Pressable>
-
           <Pressable
-            style={styles.secondaryBtn}
-            disabled={busy || !isOnline}
-            onPress={() => void handleSync()}
+            style={[styles.chip, script === "traditional" && styles.chipActive]}
+            onPress={() => setScript("traditional")}
           >
-            <Text style={styles.btnText}>{t("settings.syncAllBtn")}</Text>
-          </Pressable>
-
-          <Pressable style={styles.secondaryBtn} onPress={() => void logout()}>
-            <Text style={styles.btnText}>{t("settings.signOutBtn")}</Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.dangerBtn}
-            disabled={!isOnline}
-            onPress={handleDeleteAccount}
-          >
-            <Text style={styles.dangerText}>{t("settings.deleteAccountBtn")}</Text>
+            <Text style={styles.chipText}>{t("settings.traditional")}</Text>
           </Pressable>
         </View>
-      )}
+
+        <Text style={styles.label}>{t("settings.ttsSpeed")}</Text>
+        <View style={styles.row}>
+          {SPEED_OPTIONS.map((spd) => (
+            <Pressable
+              key={spd}
+              style={[styles.chip, Math.abs(ttsSpeed - spd) < 0.05 && styles.chipActive]}
+              onPress={() => setTtsSpeed(spd)}
+            >
+              <Text style={styles.chipText}>{`${spd.toFixed(1)}x`}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <View style={styles.switchRow}>
+          <Text style={styles.label}>{t("settings.handsFreeDefault")}</Text>
+          <Switch value={handsFree} onValueChange={setHandsFree} />
+        </View>
+
+        <Pressable style={styles.primaryBtn} onPress={handleSavePrefs}>
+          <Text style={styles.btnText}>{t("settings.savePrefsBtn")}</Text>
+        </Pressable>
+      </View>
+
+      {/* Local Backup & Data */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>{t("settings.backupSection")}</Text>
+        <Text style={styles.label}>{t("settings.backupDesc")}</Text>
+        <Pressable style={styles.secondaryBtn} disabled={busy} onPress={() => void handleExport()}>
+          <Text style={styles.btnText}>{t("settings.exportBackupBtn")}</Text>
+        </Pressable>
+        <Pressable style={styles.secondaryBtn} disabled={busy} onPress={() => void handleImport()}>
+          <Text style={styles.btnText}>{t("settings.importBackupBtn")}</Text>
+        </Pressable>
+        <Pressable style={styles.dangerBtn} onPress={handleResetData}>
+          <Text style={styles.dangerText}>{t("settings.resetDataBtn")}</Text>
+        </Pressable>
+      </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#050814" },
-  content: { padding: 16, gap: 14 },
+  content: { padding: 16, gap: 14, paddingBottom: 32 },
   title: { color: "#FFFFFF", fontSize: 22, fontWeight: "800" },
   card: {
     backgroundColor: "#090F22",
@@ -211,11 +223,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   sectionTitle: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
-  label: { color: "#CBD5E1", fontSize: 12, fontWeight: "600" },
-  mono: { color: "#94A3B8", fontSize: 12 },
-  row: { flexDirection: "row", gap: 8 },
+  mono: { color: "#A5B4FC", fontSize: 12, fontFamily: "monospace" },
+  label: { color: "#94A3B8", fontSize: 12, fontWeight: "600" },
+  row: { flexDirection: "row", gap: 8, flexWrap: "wrap" },
   rowWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  switchRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   chip: {
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -226,23 +237,17 @@ const styles = StyleSheet.create({
   },
   chipActive: { borderColor: "#818CF8", backgroundColor: "#312E81" },
   chipText: { color: "#F8FAFC", fontSize: 12, fontWeight: "600" },
-  primaryBtn: { backgroundColor: "#6366F1", paddingVertical: 12, borderRadius: 12, alignItems: "center" },
+  switchRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  primaryBtn: { backgroundColor: "#6366F1", padding: 12, borderRadius: 12, alignItems: "center" },
   secondaryBtn: {
     backgroundColor: "#0F172A",
     borderColor: "#334155",
     borderWidth: 1,
-    paddingVertical: 12,
+    padding: 12,
     borderRadius: 12,
     alignItems: "center",
   },
-  dangerBtn: {
-    backgroundColor: "#2D0F16",
-    borderColor: "#E11D48",
-    borderWidth: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: "center",
-  },
+  dangerBtn: { backgroundColor: "#2D0F16", padding: 12, borderRadius: 12, alignItems: "center" },
   btnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   dangerText: { color: "#FDA4AF", fontSize: 13, fontWeight: "700" },
 });

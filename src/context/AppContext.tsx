@@ -1,109 +1,134 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import {
-  createSpeakOnMobileClient,
-  probeServerHealth,
-  type AuthProvidersResponse,
-  type MeResponse,
-  type PairingClaimResponse,
-  type ReadyResponse,
-  type SessionSummaryResponse,
-  type SpeakOnMobileClient,
-  type TokenResponse,
-  type UserProfile,
-  type UserSettingsResponse,
-} from "@/api/client";
+import * as Device from "expo-device";
+import { File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { OnDeviceTtsService } from "@/engine/ttsService";
+import { OnDeviceTurnOrchestrator } from "@/engine/turnOrchestrator";
 import { i18n } from "@/i18n";
-import { DEFAULT_LOOPBACK_SERVER_URL, normalizeServerUrl } from "@/lib/serverUrl";
+import { MODEL_ARTIFACTS, recommendTierForMemory } from "@/models/catalog";
+import { INITIAL_DOWNLOAD_STATE, ModelManager } from "@/models/modelManager";
 import {
-  clearAuthTokens,
-  loadStoredCredentials,
-  saveAppLanguage,
-  saveAuthTokens,
-  savePairingCredentials,
-} from "@/storage/secureStore";
-import {
-  type CachedAnalyticsSnapshot,
-  MobileOfflineCache,
-  createExpoSqliteDriver,
-} from "@/storage/sqliteCache";
-import { downloadAndInstallMandarinPack, openOfflinePackDriver } from "@/storage/mandarinPack";
+  downloadAndInstallPublicMandarinPack,
+  fetchPublicPackManifest,
+  importLocalMandarinPack,
+  openOfflinePackDriver,
+} from "@/storage/mandarinPack";
 import { MandarinOfflineStore, type MandarinPackManifestInfo } from "@/storage/mandarinStore";
+import { loadAppLanguage, saveAppLanguage } from "@/storage/secureStore";
+import { LocalSpeakOnDb, createExpoSqliteDriver } from "@/storage/sqliteCache";
+import type {
+  DownloadProgressState,
+  InstalledModelState,
+  LocalAnalyticsSnapshot,
+  LocalProfile,
+  ModelTierId,
+  RuntimeMemoryMode,
+  SessionSummary,
+  UserSettings,
+} from "@/types/domain";
 
 interface AppContextValue {
   isReady: boolean;
-  serverUrl: string;
-  deviceId: string | null;
-  deviceHeader: string | null;
-  isPaired: boolean;
-  isOnline: boolean;
-  latencyMs: number | null;
-  readyDiag: ReadyResponse | null;
-  providers: AuthProvidersResponse;
-  accessToken: string | null;
-  user: UserProfile | null;
-  settings: UserSettingsResponse | null;
-  cachedSessions: SessionSummaryResponse[];
-  cachedAnalytics: CachedAnalyticsSnapshot | null;
+  db: LocalSpeakOnDb;
+  mandarinStore: MandarinOfflineStore;
+  modelManager: ModelManager;
+  tts: OnDeviceTtsService;
+  orchestrator: OnDeviceTurnOrchestrator;
+  deviceRamBytes: number | null;
+  recommendedTier: ModelTierId;
+  profile: LocalProfile;
+  settings: UserSettings;
+  updateSettings: (patch: Partial<UserSettings>) => UserSettings;
+  sessions: SessionSummary[];
+  refreshSessions: () => void;
+  analytics: LocalAnalyticsSnapshot;
+  refreshAnalytics: () => void;
+  installedModels: InstalledModelState[];
+  refreshModels: () => void;
+  hasActiveLlm: boolean;
+  hasActiveStt: boolean;
+  downloadProgress: DownloadProgressState;
+  downloadTier: (tier: ModelTierId) => Promise<void>;
+  pauseDownload: () => Promise<void>;
+  resumeDownload: () => Promise<void>;
+  cancelDownload: () => void;
+  importLocalModel: () => Promise<InstalledModelState | null>;
+  scanPreloadedModels: () => Promise<number>;
+  deleteModelTier: (tier: ModelTierId) => Promise<void>;
+  activateTier: (tier: ModelTierId) => void;
+  setMemoryMode: (mode: RuntimeMemoryMode) => void;
+  packInfo: MandarinPackManifestInfo | null;
+  refreshMandarinState: () => void;
+  downloadMandarinPack: (tier: "starter" | "full") => Promise<MandarinPackManifestInfo>;
+  importMandarinPackFile: () => Promise<MandarinPackManifestInfo | null>;
+  exportBackup: () => Promise<void>;
+  importBackup: () => Promise<{ sessions: number; turns: number } | null>;
+  resetAllProgress: () => Promise<void>;
   useEarpiece: boolean;
   setUseEarpiece: (value: boolean) => void;
   appLanguage: "en" | "pt";
   setAppLanguage: (lang: "en" | "pt") => Promise<void>;
-  api: SpeakOnMobileClient;
-  cache: MobileOfflineCache;
-  mandarinStore: MandarinOfflineStore;
-  packInfo: MandarinPackManifestInfo | null;
-  pendingMandarinSyncCount: number;
-  refreshMandarinState: () => void;
-  downloadMandarinPack: (tier: "starter" | "full") => Promise<MandarinPackManifestInfo>;
-  flushMandarinSync: (force?: boolean) => Promise<number>;
-  checkDesktopHealth: (overrideUrl?: string) => Promise<boolean>;
-  configureUsbLoopback: (url?: string) => Promise<boolean>;
-  claimLanPairing: (params: { serverUrl: string; code: string; deviceName: string }) => Promise<PairingClaimResponse>;
-  applyAuthSession: (res: TokenResponse) => Promise<void>;
-  syncAll: () => Promise<void>;
-  syncSessionTurns: (sessionId: string) => Promise<void>;
-  logout: () => Promise<void>;
-  deleteAccount: () => Promise<void>;
 }
-
-const DEFAULT_PROVIDERS: AuthProvidersResponse = {
-  email_otp: true,
-  apple: false,
-  google: false,
-};
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userDb] = useState(() => createExpoSqliteDriver());
-  const [cache] = useState(() => new MobileOfflineCache(userDb));
+  const [db] = useState(() => new LocalSpeakOnDb(userDb));
   const [mandarinStore] = useState(() => new MandarinOfflineStore(userDb, openOfflinePackDriver()));
+  const [modelManager] = useState(() => new ModelManager(db));
+  const [tts] = useState(() => new OnDeviceTtsService());
+
+  const deviceRamBytes = Device.totalMemory ?? null;
+  const hwRecommendation = useMemo(() => recommendTierForMemory(deviceRamBytes), [deviceRamBytes]);
+
+  const [orchestrator] = useState(
+    () =>
+      new OnDeviceTurnOrchestrator({
+        db,
+        modelManager,
+        tts,
+        recommendedThreads: hwRecommendation.recommendedThreads,
+      }),
+  );
+
   const [isReady, setIsReady] = useState(false);
-
-  const [serverUrl, setServerUrl] = useState(DEFAULT_LOOPBACK_SERVER_URL);
-  const [deviceId, setDeviceId] = useState<string | null>(null);
-  const [deviceHeader, setDeviceHeader] = useState<string | null>(null);
-  const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [refreshToken, setRefreshToken] = useState<string | null>(null);
-
-  const [isOnline, setIsOnline] = useState(false);
-  const [latencyMs, setLatencyMs] = useState<number | null>(null);
-  const [readyDiag, setReadyDiag] = useState<ReadyResponse | null>(null);
-  const [providers, setProviders] = useState<AuthProvidersResponse>(DEFAULT_PROVIDERS);
-
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [settings, setSettings] = useState<UserSettingsResponse | null>(null);
-  const [cachedSessions, setCachedSessions] = useState<SessionSummaryResponse[]>([]);
-  const [cachedAnalytics, setCachedAnalytics] = useState<CachedAnalyticsSnapshot | null>(null);
+  const [profile, setProfile] = useState<LocalProfile>(() => db.getProfile());
+  const [settings, setSettings] = useState<UserSettings>(() => db.getSettings());
+  const [sessions, setSessions] = useState<SessionSummary[]>(() => db.listSessions());
+  const [analytics, setAnalytics] = useState<LocalAnalyticsSnapshot>(() => db.computeAnalyticsSnapshot());
+  const [installedModels, setInstalledModels] = useState<InstalledModelState[]>(() => modelManager.listInstalled());
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressState>(INITIAL_DOWNLOAD_STATE);
+  const [packInfo, setPackInfo] = useState<MandarinPackManifestInfo | null>(() => mandarinStore.getPackInfo());
   const [useEarpiece, setUseEarpiece] = useState(false);
   const [appLanguage, setAppLanguageState] = useState<"en" | "pt">("en");
 
-  const accessTokenRef = useRef<string | null>(null);
-  const refreshTokenRef = useRef<string | null>(null);
-  const deviceHeaderRef = useRef<string | null>(null);
-  accessTokenRef.current = accessToken;
-  refreshTokenRef.current = refreshToken;
-  deviceHeaderRef.current = deviceHeader;
+  const refreshSessions = useCallback(() => {
+    setSessions(db.listSessions());
+  }, [db]);
+
+  const refreshAnalytics = useCallback(() => {
+    setAnalytics(db.computeAnalyticsSnapshot());
+  }, [db]);
+
+  const refreshModels = useCallback(() => {
+    setInstalledModels(modelManager.listInstalled());
+    setSettings(db.getSettings());
+  }, [db, modelManager]);
+
+  const refreshMandarinState = useCallback(() => {
+    setPackInfo(mandarinStore.getPackInfo());
+    setAnalytics(db.computeAnalyticsSnapshot());
+  }, [db, mandarinStore]);
+
+  const updateSettings = useCallback(
+    (patch: Partial<UserSettings>) => {
+      const next = db.updateSettings(patch);
+      setSettings(next);
+      return next;
+    },
+    [db],
+  );
 
   const setAppLanguage = useCallback(async (lang: "en" | "pt") => {
     setAppLanguageState(lang);
@@ -111,410 +136,275 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await saveAppLanguage(lang);
   }, []);
 
-  const handleSessionExpired = useCallback(async () => {
-    accessTokenRef.current = null;
-    refreshTokenRef.current = null;
-    setAccessToken(null);
-    setRefreshToken(null);
-    await clearAuthTokens();
-  }, []);
-
-  const handleTokensRotated = useCallback(
-    async (tokens: { accessToken: string; refreshToken: string }, nextUser: UserProfile) => {
-      accessTokenRef.current = tokens.accessToken;
-      refreshTokenRef.current = tokens.refreshToken;
-      setAccessToken(tokens.accessToken);
-      setRefreshToken(tokens.refreshToken);
-      setUser(nextUser);
-      await saveAuthTokens(tokens.accessToken, tokens.refreshToken);
-    },
-    [],
-  );
-
-  const api = useMemo(
-    () =>
-      createSpeakOnMobileClient({
-        baseUrl: serverUrl,
-        getAccessToken: () => accessTokenRef.current,
-        getRefreshToken: () => refreshTokenRef.current,
-        getDeviceHeader: () => deviceHeaderRef.current,
-        onTokensRotated: handleTokensRotated,
-        onSessionExpired: handleSessionExpired,
-      }),
-    [serverUrl, handleTokensRotated, handleSessionExpired],
-  );
-
-  const checkDesktopHealth = useCallback(
-    async (overrideUrl?: string): Promise<boolean> => {
-      const target = overrideUrl ? normalizeServerUrl(overrideUrl) : serverUrl;
-      const res = await probeServerHealth(target, deviceHeaderRef.current);
-      setIsOnline(res.ok);
-      setLatencyMs(res.latencyMs);
-      setReadyDiag(res.ready);
-      setProviders(res.providers);
-      return res.ok;
-    },
-    [serverUrl],
-  );
-
-  const syncAll = useCallback(async () => {
-    if (!accessTokenRef.current) return;
-    try {
-      const [meRes, sessRes, streakRes, timeRes, pronRes] = await Promise.all([
-        api.raw.GET("/api/me"),
-        api.raw.GET("/api/sessions"),
-        api.raw.GET("/api/analytics/streak"),
-        api.raw.GET("/api/analytics/speaking-time"),
-        api.raw.GET("/api/analytics/pronunciation"),
-      ]);
-
-      if (meRes.response.ok && meRes.data) {
-        const me = meRes.data as MeResponse;
-        setUser(me.user);
-        setSettings(me.settings);
-        cache.upsertProfile(me);
-      }
-
-      if (sessRes.response.ok && sessRes.data) {
-        cache.upsertSessions(sessRes.data);
-        setCachedSessions(cache.listSessions());
-      }
-
-      const snapshot: CachedAnalyticsSnapshot = {
-        streak: streakRes.response.ok && streakRes.data ? streakRes.data : null,
-        speakingTime: timeRes.response.ok && timeRes.data ? timeRes.data : null,
-        pronunciation: pronRes.response.ok && pronRes.data ? pronRes.data : null,
-        updatedAt: new Date().toISOString(),
-      };
-      cache.upsertAnalytics(snapshot);
-      cache.setCursor("last_sync_at", snapshot.updatedAt);
-      setCachedAnalytics(snapshot);
-      setIsOnline(true);
-    } catch {
-      // Keep offline cache untouched when server disconnects.
-    }
-  }, [api, cache]);
-
-  const syncSessionTurns = useCallback(
-    async (sessionId: string) => {
-      if (!accessTokenRef.current) return;
-      try {
-        const { data, response } = await api.raw.GET("/api/sessions/{session_id}", {
-          params: { path: { session_id: sessionId } },
-        });
-        if (response.ok && data) {
-          cache.upsertSessions([data.session]);
-          cache.upsertTurns(sessionId, data.turns);
-          setCachedSessions(cache.listSessions());
-        }
-      } catch {
-        // Offline mode reads cached turns directly from SQLite.
-      }
-    },
-    [api, cache],
-  );
-
-  const configureUsbLoopback = useCallback(
-    async (rawUrl = DEFAULT_LOOPBACK_SERVER_URL): Promise<boolean> => {
-      const normalized = normalizeServerUrl(rawUrl);
-      setServerUrl(normalized);
-      setDeviceId(null);
-      setDeviceHeader(null);
-      deviceHeaderRef.current = null;
-      await savePairingCredentials({
-        serverUrl: normalized,
-        deviceId: null,
-        deviceHeader: null,
-      });
-      const probe = await probeServerHealth(normalized, null);
-      setIsOnline(probe.ok);
-      setLatencyMs(probe.latencyMs);
-      setReadyDiag(probe.ready);
-      setProviders(probe.providers);
-      return probe.ok;
-    },
-    [],
-  );
-
-  const claimLanPairing = useCallback(
-    async (params: {
-      serverUrl: string;
-      code: string;
-      deviceName: string;
-    }): Promise<PairingClaimResponse> => {
-      const normalized = normalizeServerUrl(params.serverUrl);
-      const claimRes = await fetch(`${normalized}/api/pairing/claim`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          code: params.code.trim(),
-          device_name: params.deviceName.trim() || "SpeakOn Mobile",
-        }),
-      });
-      if (!claimRes.ok) {
-        const msg = await claimRes.text();
-        throw new Error(msg || `Pairing rejected (${claimRes.status})`);
-      }
-      const claimed = (await claimRes.json()) as PairingClaimResponse;
-      setServerUrl(normalized);
-      setDeviceId(claimed.device_id);
-      setDeviceHeader(claimed.device_header);
-      deviceHeaderRef.current = claimed.device_header;
-      await savePairingCredentials({
-        serverUrl: normalized,
-        deviceId: claimed.device_id,
-        deviceHeader: claimed.device_header,
-      });
-
-      const probe = await probeServerHealth(normalized, claimed.device_header);
-      setIsOnline(probe.ok);
-      setLatencyMs(probe.latencyMs);
-      setReadyDiag(probe.ready);
-      setProviders(probe.providers);
-      return claimed;
-    },
-    [],
-  );
-
-  const applyAuthSession = useCallback(
-    async (res: TokenResponse) => {
-      await handleTokensRotated(
-        { accessToken: res.access_token, refreshToken: res.refresh_token },
-        res.user,
-      );
-      await syncAll();
-    },
-    [handleTokensRotated, syncAll],
-  );
-
-  const logout = useCallback(async () => {
-    try {
-      if (accessTokenRef.current) {
-        await api.raw.POST("/api/auth/logout");
-      }
-    } catch {
-      // Allow local sign-out even offline.
-    } finally {
-      await handleSessionExpired();
-      setUser(null);
-      setSettings(null);
-      setCachedSessions([]);
-      setCachedAnalytics(null);
-      cache.clearAll();
-    }
-  }, [api, cache, handleSessionExpired]);
-
-  const deleteAccount = useCallback(async () => {
-    const { response } = await api.raw.DELETE("/api/me");
-    if (!response.ok) {
-      throw new Error(`Account deletion failed (${response.status})`);
-    }
-    await handleSessionExpired();
-    setUser(null);
-    setSettings(null);
-    setCachedSessions([]);
-    setCachedAnalytics(null);
-    cache.clearAll();
-  }, [api, cache, handleSessionExpired]);
-
-  const [packInfo, setPackInfo] = useState<MandarinPackManifestInfo | null>(null);
-  const [pendingMandarinSyncCount, setPendingMandarinSyncCount] = useState(0);
-
-  const refreshMandarinState = useCallback(() => {
-    setPackInfo(mandarinStore.getPackInfo());
-    const counts = mandarinStore.getPendingQueueCounts();
-    setPendingMandarinSyncCount(counts.reviewLogs + counts.writingAttempts + counts.queuedAi);
-  }, [mandarinStore]);
-
-  const flushMandarinSync = useCallback(async (force = false): Promise<number> => {
-    const counts = mandarinStore.getPendingQueueCounts();
-    const totalPending = counts.reviewLogs + counts.writingAttempts + counts.queuedAi;
-    if (!accessTokenRef.current) {
-      setPendingMandarinSyncCount(totalPending);
-      return 0;
-    }
-    const payload = mandarinStore.buildSyncPayload();
-    if (
-      !force &&
-      payload.review_logs.length === 0 &&
-      payload.writing_attempts.length === 0 &&
-      payload.queued_ai_requests.length === 0
-    ) {
-      setPendingMandarinSyncCount(0);
-      return 0;
-    }
-    try {
-      const res = await api.syncMandarinDelta(payload);
-      mandarinStore.markSynced({
-        reviewLogIds: payload.review_logs.map((r) => r.id),
-        writingAttemptIds: payload.writing_attempts.map((w) => w.id),
-        queuedAiIds: payload.queued_ai_requests.map((q) => q.client_id ?? "").filter(Boolean),
-        queuedAiResults: res.queued_ai_results,
-        serverStudyItems: res.study_items,
-      });
-      refreshMandarinState();
-      return (
-        (res.ingested?.review_logs ?? 0) +
-        (res.ingested?.writing_attempts ?? 0) +
-        (res.ingested?.queued_ai ?? 0)
-      );
-    } catch {
-      refreshMandarinState();
-      return 0;
-    }
-  }, [api, mandarinStore, refreshMandarinState]);
-
-  const downloadMandarinPack = useCallback(
-    async (tier: "starter" | "full"): Promise<MandarinPackManifestInfo> => {
-      const token = accessTokenRef.current;
-      if (!token) {
-        throw new Error("Sign in before downloading the offline Mandarin SQLite pack.");
-      }
-      const manifest = await api.getPackManifest(tier);
-      const installed = await downloadAndInstallMandarinPack({
-        serverUrl,
-        tier: manifest.tier,
-        expectedSha256: manifest.sha256,
-        version: manifest.version,
-        sizeBytes: manifest.size_bytes,
-        accessToken: token,
-        deviceHeader: deviceHeaderRef.current,
-      });
-      mandarinStore.attachPackDriver(installed.driver);
-      mandarinStore.savePackInfo(installed.info);
-      refreshMandarinState();
-      return installed.info;
-    },
-    [api, mandarinStore, refreshMandarinState, serverUrl],
-  );
-
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      // Hydrate offline SQLite cache immediately so airplane mode works instantly.
-      const offlineProfile = cache.getProfile();
-      if (offlineProfile && mounted) {
-        setUser(offlineProfile.user);
-        setSettings(offlineProfile.settings);
+      const storedLang = await loadAppLanguage();
+      if (mounted && storedLang) {
+        setAppLanguageState(storedLang);
+        await i18n.changeLanguage(storedLang);
       }
+
+      // First boot defaults recommended memoryMode & tier automatically without overwriting explicit choices.
+      const prof = db.getProfile();
+      if (!prof.onboarding_completed) {
+        const nextSettings = db.updateSettings({
+          active_tier: hwRecommendation.tier,
+          memory_mode: hwRecommendation.memoryMode,
+        });
+        const nextProf = db.updateProfile({ onboarding_completed: true });
+        if (mounted) {
+          setSettings(nextSettings);
+          setProfile(nextProf);
+        }
+      }
+
+      await modelManager.scanPreloadedModels().catch(() => []);
       if (mounted) {
-        setCachedSessions(cache.listSessions());
-        setCachedAnalytics(cache.getAnalytics());
-        refreshMandarinState();
-      }
-
-      const stored = await loadStoredCredentials();
-      if (!mounted) return;
-      if (stored.nativeLang) {
-        setAppLanguageState(stored.nativeLang);
-        await i18n.changeLanguage(stored.nativeLang);
-      }
-      setServerUrl(stored.serverUrl);
-      setDeviceId(stored.deviceId);
-      setDeviceHeader(stored.deviceHeader);
-      deviceHeaderRef.current = stored.deviceHeader;
-      setAccessToken(stored.accessToken);
-      setRefreshToken(stored.refreshToken);
-      accessTokenRef.current = stored.accessToken;
-      refreshTokenRef.current = stored.refreshToken;
-      setIsReady(true);
-
-      const probe = await probeServerHealth(stored.serverUrl, stored.deviceHeader);
-      if (!mounted) return;
-      setIsOnline(probe.ok);
-      setLatencyMs(probe.latencyMs);
-      setReadyDiag(probe.ready);
-      setProviders(probe.providers);
-      if (probe.ok && stored.accessToken) {
-        await syncAll();
-        await flushMandarinSync();
+        setInstalledModels(modelManager.listInstalled());
+        setSessions(db.listSessions());
+        setAnalytics(db.computeAnalyticsSnapshot());
+        setPackInfo(mandarinStore.getPackInfo());
+        setIsReady(true);
       }
     })();
 
     return () => {
       mounted = false;
     };
-  }, [cache, flushMandarinSync, refreshMandarinState, syncAll]);
+  }, [db, hwRecommendation.memoryMode, hwRecommendation.tier, mandarinStore, modelManager]);
 
-  useEffect(() => {
-    if (isOnline && accessToken) {
-      void flushMandarinSync();
+  const downloadTier = useCallback(
+    async (tier: ModelTierId) => {
+      try {
+        await modelManager.downloadTier(tier, (state) => {
+          setDownloadProgress(state);
+        });
+      } catch (err) {
+        setDownloadProgress({
+          ...INITIAL_DOWNLOAD_STATE,
+          phase: "error",
+          errorMessage: err instanceof Error ? err.message : "Download failed",
+        });
+        throw err;
+      } finally {
+        refreshModels();
+      }
+    },
+    [modelManager, refreshModels],
+  );
+
+  const pauseDownload = useCallback(async () => {
+    await modelManager.pauseDownload((state) => {
+      setDownloadProgress((prev) => ({
+        ...prev,
+        phase: state.phase,
+      }));
+    });
+  }, [modelManager]);
+
+  const resumeDownload = useCallback(async () => {
+    await modelManager.resumeDownload();
+  }, [modelManager]);
+
+  const cancelDownload = useCallback(() => {
+    modelManager.cancelDownload();
+    setDownloadProgress(INITIAL_DOWNLOAD_STATE);
+  }, [modelManager]);
+
+  const importLocalModel = useCallback(async () => {
+    const imported = await modelManager.importLocalModel();
+    refreshModels();
+    return imported;
+  }, [modelManager, refreshModels]);
+
+  const scanPreloadedModels = useCallback(async () => {
+    const found = await modelManager.scanPreloadedModels();
+    refreshModels();
+    return found.length;
+  }, [modelManager, refreshModels]);
+
+  const deleteModelTier = useCallback(
+    async (tier: ModelTierId) => {
+      const targets = modelManager
+        .listInstalled()
+        .filter((m) => m.tier === tier && m.kind !== "vad");
+      for (const m of targets) {
+        await modelManager.deleteModel(m.id);
+      }
+      refreshModels();
+    },
+    [modelManager, refreshModels],
+  );
+
+  const activateTier = useCallback(
+    (tier: ModelTierId) => {
+      const installed = modelManager.listInstalled();
+      const llm = installed.find((m) => m.tier === tier && m.kind === "llm");
+      const stt = installed.find((m) => m.tier === tier && m.kind === "stt");
+      updateSettings({
+        active_tier: tier,
+        active_llm_id: llm?.id ?? settings.active_llm_id,
+        active_stt_id: stt?.id ?? settings.active_stt_id,
+      });
+    },
+    [modelManager, settings.active_llm_id, settings.active_stt_id, updateSettings],
+  );
+
+  const setMemoryMode = useCallback(
+    (mode: RuntimeMemoryMode) => {
+      updateSettings({ memory_mode: mode });
+    },
+    [updateSettings],
+  );
+
+  const downloadMandarinPack = useCallback(
+    async (tier: "starter" | "full") => {
+      const manifest = await fetchPublicPackManifest();
+      const entry = manifest[tier];
+      if (!entry) {
+        throw new Error(`No ${tier} Mandarin pack found in public manifest.`);
+      }
+      const installed = await downloadAndInstallPublicMandarinPack({ entry });
+      mandarinStore.attachPackDriver(installed.driver);
+      mandarinStore.savePackInfo(installed.info);
+      refreshMandarinState();
+      return installed.info;
+    },
+    [mandarinStore, refreshMandarinState],
+  );
+
+  const importMandarinPackFile = useCallback(async () => {
+    const imported = await importLocalMandarinPack("full");
+    if (!imported) return null;
+    mandarinStore.attachPackDriver(imported.driver);
+    mandarinStore.savePackInfo(imported.info);
+    refreshMandarinState();
+    return imported.info;
+  }, [mandarinStore, refreshMandarinState]);
+
+  const exportBackup = useCallback(async () => {
+    const json = db.exportBackupJson();
+    const outFile = new File(Paths.cache, `speakon-backup-${Date.now()}.json`);
+    outFile.write(json);
+    const canShare = await Sharing.isAvailableAsync();
+    if (canShare) {
+      await Sharing.shareAsync(outFile.uri, {
+        mimeType: "application/json",
+        dialogTitle: "SpeakOn Backup",
+      });
     }
-  }, [accessToken, flushMandarinSync, isOnline]);
+  }, [db]);
 
-  const isPaired = Boolean(deviceHeader) || serverUrl.includes("127.0.0.1") || serverUrl.includes("localhost");
+  const importBackup = useCallback(async () => {
+    const picked = await File.pickFileAsync({ multipleFiles: false });
+    if (picked.canceled || !picked.result) return null;
+    const raw = await picked.result.text();
+    const summary = db.importBackupJson(raw);
+    setProfile(db.getProfile());
+    setSettings(db.getSettings());
+    refreshSessions();
+    refreshAnalytics();
+    return summary;
+  }, [db, refreshAnalytics, refreshSessions]);
+
+  const resetAllProgress = useCallback(async () => {
+    tts.stop();
+    db.resetConversationAndProgress();
+    refreshSessions();
+    refreshAnalytics();
+  }, [db, refreshAnalytics, refreshSessions, tts]);
+
+  const hasActiveLlm = Boolean(
+    installedModels.find((m) => m.kind === "llm" && (m.id === settings.active_llm_id || m.id in MODEL_ARTIFACTS)),
+  );
+  const hasActiveStt = Boolean(
+    installedModels.find((m) => m.kind === "stt" && (m.id === settings.active_stt_id || m.id in MODEL_ARTIFACTS)),
+  );
 
   const value = useMemo<AppContextValue>(
     () => ({
       isReady,
-      serverUrl,
-      deviceId,
-      deviceHeader,
-      isPaired,
-      isOnline,
-      latencyMs,
-      readyDiag,
-      providers,
-      accessToken,
-      user,
+      db,
+      mandarinStore,
+      modelManager,
+      tts,
+      orchestrator,
+      deviceRamBytes,
+      recommendedTier: hwRecommendation.tier,
+      profile,
       settings,
-      cachedSessions,
-      cachedAnalytics,
+      updateSettings,
+      sessions,
+      refreshSessions,
+      analytics,
+      refreshAnalytics,
+      installedModels,
+      refreshModels,
+      hasActiveLlm,
+      hasActiveStt,
+      downloadProgress,
+      downloadTier,
+      pauseDownload,
+      resumeDownload,
+      cancelDownload,
+      importLocalModel,
+      scanPreloadedModels,
+      deleteModelTier,
+      activateTier,
+      setMemoryMode,
+      packInfo,
+      refreshMandarinState,
+      downloadMandarinPack,
+      importMandarinPackFile,
+      exportBackup,
+      importBackup,
+      resetAllProgress,
       useEarpiece,
       setUseEarpiece,
       appLanguage,
       setAppLanguage,
-      api,
-      cache,
-      mandarinStore,
-      packInfo,
-      pendingMandarinSyncCount,
-      refreshMandarinState,
-      downloadMandarinPack,
-      flushMandarinSync,
-      checkDesktopHealth,
-      configureUsbLoopback,
-      claimLanPairing,
-      applyAuthSession,
-      syncAll,
-      syncSessionTurns,
-      logout,
-      deleteAccount,
     }),
     [
       isReady,
-      serverUrl,
-      deviceId,
-      deviceHeader,
-      isPaired,
-      isOnline,
-      latencyMs,
-      readyDiag,
-      providers,
-      accessToken,
-      user,
+      db,
+      mandarinStore,
+      modelManager,
+      tts,
+      orchestrator,
+      deviceRamBytes,
+      hwRecommendation.tier,
+      profile,
       settings,
-      cachedSessions,
-      cachedAnalytics,
+      updateSettings,
+      sessions,
+      refreshSessions,
+      analytics,
+      refreshAnalytics,
+      installedModels,
+      refreshModels,
+      hasActiveLlm,
+      hasActiveStt,
+      downloadProgress,
+      downloadTier,
+      pauseDownload,
+      resumeDownload,
+      cancelDownload,
+      importLocalModel,
+      scanPreloadedModels,
+      deleteModelTier,
+      activateTier,
+      setMemoryMode,
+      packInfo,
+      refreshMandarinState,
+      downloadMandarinPack,
+      importMandarinPackFile,
+      exportBackup,
+      importBackup,
+      resetAllProgress,
       useEarpiece,
       appLanguage,
       setAppLanguage,
-      api,
-      cache,
-      mandarinStore,
-      packInfo,
-      pendingMandarinSyncCount,
-      refreshMandarinState,
-      downloadMandarinPack,
-      flushMandarinSync,
-      checkDesktopHealth,
-      configureUsbLoopback,
-      claimLanPairing,
-      applyAuthSession,
-      syncAll,
-      syncSessionTurns,
-      logout,
-      deleteAccount,
     ],
   );
 

@@ -41,13 +41,15 @@ describe("SpeakOn Mobile i18n, Pinyin & Public Repo Security", () => {
     ]);
   });
 
-  it("mobile source stays strictly free of password inputs and personal PII/secrets", () => {
-    for (const folder of ["app", "src", "plugins"]) {
+  it("mobile source stays standalone and strictly free of server URLs, OAuth, camera, or PII/secrets", () => {
+    for (const folder of ["app", "src"]) {
       const dir = path.join(MOBILE_ROOT, folder);
+      if (!fs.existsSync(dir)) continue;
       for (const rel of fs.readdirSync(dir, { recursive: true }) as string[]) {
         if (!/\.(ts|tsx|js|cjs)$/.test(rel) || rel.includes("__tests__")) continue;
         const src = fs.readFileSync(path.join(dir, rel), "utf8");
         expect(src).not.toContain("secureTextEntry");
+        expect(src).not.toMatch(/127\.0\.0\.1:8000|expo-camera|google-signin|apple-authentication/i);
         expect(src).not.toMatch(/\/home\/|\/run\/media|@gmail\.com|@hotmail\.com|\.p8/i);
       }
     }

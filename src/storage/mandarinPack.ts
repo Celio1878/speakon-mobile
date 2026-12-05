@@ -1,11 +1,23 @@
-import * as Crypto from "expo-crypto";
-import { Directory, File, Paths } from "expo-file-system";
+import { Directory, DownloadTask, File, Paths } from "expo-file-system";
 import * as SQLite from "expo-sqlite";
+import { computeFileSha256Streaming } from "@/models/streamingSha256";
 import type { MandarinPackManifestInfo } from "@/storage/mandarinStore";
-import type { SqlBindParam, SqliteDriver } from "@/storage/offlineCache";
+import type { SqlBindParam, SqliteDriver } from "@/storage/sqliteTypes";
 
 const PACK_FILENAME = "mandarin_pack.sqlite";
 const PACK_TMP_FILENAME = "mandarin_pack.sqlite.part";
+
+export interface PublicMandarinPackEntry {
+  tier: "starter" | "full";
+  version: string;
+  sha256: string;
+  size_bytes: number;
+  url: string;
+}
+
+export const DEFAULT_PACK_MANIFEST_URL =
+  process.env.EXPO_PUBLIC_MANDARIN_PACK_MANIFEST_URL?.trim() ||
+  "https://github.com/Celio1878/speakon-mobile/releases/latest/download/mandarin-packs.json";
 
 export function openOfflinePackDriver(): SqliteDriver | null {
   try {
@@ -26,48 +38,71 @@ export function openOfflinePackDriver(): SqliteDriver | null {
   }
 }
 
-/**
- * Download the offline Mandarin SQLite pack from local desktop orchestrator, verify SHA-256
- * via expo-crypto before touching live storage, and atomically move into SQLite.defaultDatabaseDirectory.
- */
-export async function downloadAndInstallMandarinPack(params: {
-  serverUrl: string;
-  tier: "starter" | "full";
-  expectedSha256: string;
-  version: string;
-  sizeBytes: number;
-  accessToken: string;
-  deviceHeader: string | null;
-}): Promise<{ info: MandarinPackManifestInfo; driver: SqliteDriver }> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${params.accessToken}`,
-  };
-  if (params.deviceHeader) {
-    headers["X-SpeakOn-Device"] = params.deviceHeader;
+function validateSqliteHeader(file: File): void {
+  const handle = file.open();
+  try {
+    const header = handle.readBytes(16);
+    const ascii = String.fromCharCode(...Array.from(header.slice(0, 15)));
+    if (!ascii.startsWith("SQLite format 3")) {
+      throw new Error("Selected file is not a valid SQLite 3 database");
+    }
+  } finally {
+    handle.close();
   }
+}
 
+export async function fetchPublicPackManifest(
+  manifestUrl = DEFAULT_PACK_MANIFEST_URL,
+): Promise<Partial<Record<"starter" | "full", PublicMandarinPackEntry>>> {
+  const res = await fetch(manifestUrl);
+  if (!res.ok) {
+    throw new Error(`Mandarin pack release not published yet (HTTP ${res.status}). Use local .sqlite import in the meantime.`);
+  }
+  const payload = (await res.json()) as {
+    starter?: PublicMandarinPackEntry;
+    full?: PublicMandarinPackEntry;
+  };
+  return {
+    starter: payload.starter,
+    full: payload.full,
+  };
+}
+
+/**
+ * Download an offline Mandarin SQLite pack from a public release URL,
+ * verify its SHA-256 in constant memory, and atomically move into SQLite.defaultDatabaseDirectory.
+ */
+export async function downloadAndInstallPublicMandarinPack(params: {
+  entry: PublicMandarinPackEntry;
+  onProgress?: (written: number, total: number) => void;
+}): Promise<{ info: MandarinPackManifestInfo; driver: SqliteDriver }> {
   const tmpFile = new File(Paths.cache, PACK_TMP_FILENAME);
   if (tmpFile.exists) {
     tmpFile.delete();
   }
 
-  const downloaded = await File.downloadFileAsync(
-    `${params.serverUrl}/api/mandarin/offline-pack?tier=${params.tier}`,
-    tmpFile,
-    { headers, idempotent: true },
-  );
-
-  const rawBytes = await downloaded.bytes();
-  const digestBuf = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, rawBytes);
-  const actualHex = Array.from(new Uint8Array(digestBuf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-  if (actualHex.toLowerCase() !== params.expectedSha256.toLowerCase()) {
-    downloaded.delete();
-    throw new Error(`Offline pack SHA-256 mismatch: expected ${params.expectedSha256}, got ${actualHex}`);
+  const task = new DownloadTask(params.entry.url, tmpFile, {
+    onProgress: (ev) => {
+      params.onProgress?.(
+        ev.bytesWritten,
+        ev.totalBytes > 0 ? ev.totalBytes : params.entry.size_bytes,
+      );
+    },
+  });
+  const downloaded = await task.downloadAsync();
+  if (!downloaded) {
+    throw new Error("Mandarin pack download cancelled");
   }
 
+  const actualHex = await computeFileSha256Streaming(downloaded);
+  if (actualHex.toLowerCase() !== params.entry.sha256.toLowerCase()) {
+    downloaded.delete();
+    throw new Error(
+      `Offline pack SHA-256 mismatch: expected ${params.entry.sha256}, got ${actualHex}`,
+    );
+  }
+
+  validateSqliteHeader(downloaded);
   const dbDir = new Directory(SQLite.defaultDatabaseDirectory);
   if (!dbDir.exists) {
     dbDir.create({ intermediates: true, idempotent: true });
@@ -85,10 +120,51 @@ export async function downloadAndInstallMandarinPack(params: {
   return {
     driver,
     info: {
-      version: params.version,
-      tier: params.tier,
+      version: params.entry.version,
+      tier: params.entry.tier,
       sha256: actualHex,
-      size_bytes: params.sizeBytes,
+      size_bytes: params.entry.size_bytes,
+      installed_at: new Date().toISOString(),
+    },
+  };
+}
+
+/**
+ * Import a local `.sqlite` Mandarin pack file picked by the user (`File.pickFileAsync`).
+ */
+export async function importLocalMandarinPack(
+  tier: "starter" | "full" = "full",
+): Promise<{ info: MandarinPackManifestInfo; driver: SqliteDriver } | null> {
+  const picked = await File.pickFileAsync({ multipleFiles: false });
+  if (picked.canceled || !picked.result) {
+    return null;
+  }
+  const sourceFile = picked.result;
+  validateSqliteHeader(sourceFile);
+  const digest = await computeFileSha256Streaming(sourceFile);
+
+  const dbDir = new Directory(SQLite.defaultDatabaseDirectory);
+  if (!dbDir.exists) {
+    dbDir.create({ intermediates: true, idempotent: true });
+  }
+  const destFile = new File(dbDir, PACK_FILENAME);
+  if (destFile.exists) {
+    destFile.delete();
+  }
+  sourceFile.copy(destFile);
+
+  const driver = openOfflinePackDriver();
+  if (!driver) {
+    throw new Error("Failed to open imported Mandarin SQLite pack");
+  }
+
+  return {
+    driver,
+    info: {
+      version: "local-import",
+      tier,
+      sha256: digest,
+      size_bytes: destFile.size ?? 0,
       installed_at: new Date().toISOString(),
     },
   };

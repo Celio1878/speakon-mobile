@@ -1,9 +1,5 @@
 import { useAudioRecorder as useStudioRecorder } from "@siteed/audio-studio";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  useAudioRecorder,
-} from "expo-audio";
+import { createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, type AudioPlayer } from "expo-audio";
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -18,13 +14,6 @@ import {
   TextInput,
   View,
 } from "react-native";
-import type { ModelInfo, RoleplayResponse, TurnResponse } from "@/api/client";
-import {
-  MobileAudioPlaybackQueue,
-  MobileVoiceWsClient,
-  configureMobileAudioRouting,
-  downloadAuthenticatedClip,
-} from "@/audio/voiceTransport";
 import { useApp } from "@/context/AppContext";
 import {
   CEFR_LEVELS,
@@ -35,61 +24,70 @@ import {
   TIER2_LANGUAGES,
 } from "@/lib/languages";
 import { TONE_HEX_COLORS, parsePinyinSyllables } from "@/lib/pinyin";
-import { buildVoiceWsUrl } from "@/lib/serverUrl";
+import type { MessageTurn } from "@/types/domain";
 
 export default function TalkWorkspaceScreen() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<{ session?: string; practice?: string }>();
   const {
-    serverUrl,
-    deviceHeader,
-    isOnline,
-    accessToken,
-    user,
+    db,
     settings,
+    hasActiveLlm,
+    hasActiveStt,
+    installedModels,
+    orchestrator,
+    tts,
     appLanguage,
     useEarpiece,
     setUseEarpiece,
-    api,
-    cache,
-    syncAll,
-    syncSessionTurns,
+    refreshSessions,
+    refreshAnalytics,
   } = useApp();
 
   const [sessionId, setSessionId] = useState<string>(params.session ?? "");
-  const [turns, setTurns] = useState<TurnResponse[]>([]);
+  const [turns, setTurns] = useState<MessageTurn[]>([]);
   const [textDraft, setTextDraft] = useState("");
   const [practiceBanner, setPracticeBanner] = useState("");
   const [pinyinMode, setPinyinMode] = useState<PinyinDisplayMode>("full");
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
-  const [inspectTurn, setInspectTurn] = useState<TurnResponse | null>(null);
+  const [inspectTurn, setInspectTurn] = useState<MessageTurn | null>(null);
 
   // New session modal state
   const [setupOpen, setSetupOpen] = useState(false);
   const [showTier2, setShowTier2] = useState(false);
-  const [targetLang, setTargetLang] = useState<SpeakOnLangCode>("en");
+  const [targetLang, setTargetLang] = useState<SpeakOnLangCode>(settings.target_lang ?? "en");
   const [cefr, setCefr] = useState<CefrLevel>("A2");
   const [topic, setTopic] = useState("daily life");
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [selectedModel, setSelectedModel] = useState("");
-  const [roleplays, setRoleplays] = useState<RoleplayResponse[]>([]);
   const [selectedRoleplayId, setSelectedRoleplayId] = useState("");
 
-  // Audio / WS state
+  // Audio & inference state
   const [isPttRecording, setIsPttRecording] = useState(false);
   const [isHandsFree, setIsHandsFree] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [liveStatus, setLiveStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const pttRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const studioRecorder = useStudioRecorder();
-  const playbackQueueRef = useRef<MobileAudioPlaybackQueue | null>(null);
-  const wsClientRef = useRef<MobileVoiceWsClient | null>(null);
+  const userPlayerRef = useRef<AudioPlayer | null>(null);
 
-  if (!playbackQueueRef.current) {
-    playbackQueueRef.current = new MobileAudioPlaybackQueue((playing) => setIsAudioPlaying(playing));
-  }
+  const activeLlmLabel = useMemo(() => {
+    const llm =
+      installedModels.find((m) => m.id === settings.active_llm_id) ??
+      installedModels.find((m) => m.kind === "llm");
+    return llm?.filename ?? null;
+  }, [installedModels, settings.active_llm_id]);
+
+  const roleplays = useMemo(() => db.listRoleplays(targetLang), [db, targetLang]);
+
+  const activeSession = useMemo(
+    () => (sessionId ? db.getSession(sessionId) : null),
+    [db, sessionId],
+  );
+
+  useEffect(() => {
+    const unsub = tts.subscribeSpeaking((speaking) => setIsAudioPlaying(speaking));
+    return unsub;
+  }, [tts]);
 
   useEffect(() => {
     if (params.session) {
@@ -106,10 +104,13 @@ export default function TalkWorkspaceScreen() {
   }, [params.practice]);
 
   useEffect(() => {
-    void configureMobileAudioRouting({
+    void setAudioModeAsync({
+      playsInSilentMode: true,
       allowsRecording: isPttRecording || isHandsFree,
-      useEarpiece,
-    });
+      interruptionMode: "doNotMix",
+      shouldPlayInBackground: false,
+      shouldRouteThroughEarpiece: useEarpiece,
+    }).catch(() => undefined);
   }, [isPttRecording, isHandsFree, useEarpiece]);
 
   useEffect(() => {
@@ -117,143 +118,123 @@ export default function TalkWorkspaceScreen() {
       setTurns([]);
       return;
     }
-    setTurns(cache.listTurns(sessionId));
-    if (isOnline && accessToken) {
-      void syncSessionTurns(sessionId).then(() => {
-        setTurns(cache.listTurns(sessionId));
-      });
-    }
-  }, [sessionId, isOnline, accessToken, cache, syncSessionTurns]);
-
-  useEffect(() => {
-    if (!isOnline) return;
-    void api.raw.GET("/api/models").then((res) => {
-      if (res.response.ok && res.data) {
-        const avail = res.data.models.filter((m) => m.available);
-        setModels(avail);
-        if (!selectedModel && avail.length > 0) {
-          const fast = avail.find((m) => m.role === "fast") ?? avail[0];
-          setSelectedModel(fast.name);
-        }
-      }
-    });
-  }, [api, isOnline, selectedModel]);
-
-  useEffect(() => {
-    if (!isOnline) return;
-    void api.raw
-      .GET("/api/roleplays", { params: { query: { language: targetLang } } })
-      .then((res) => {
-        if (res.response.ok && res.data) setRoleplays(res.data);
-      });
-  }, [api, isOnline, targetLang]);
+    setTurns(db.listTurns(sessionId));
+  }, [db, sessionId]);
 
   useEffect(() => {
     return () => {
-      wsClientRef.current?.close();
-      playbackQueueRef.current?.stopAll();
+      orchestrator.vad.stop();
+      tts.stop();
+      userPlayerRef.current?.remove();
     };
-  }, []);
+  }, [orchestrator, tts]);
 
-  const handleCreateSession = async () => {
-    if (!accessToken) {
-      router.push("/login");
-      return;
-    }
-    setBusy(true);
-    try {
-      const preset = roleplays.find((r) => r.id === selectedRoleplayId);
-      const { data, response } = await api.raw.POST("/api/sessions", {
-        body: {
-          target_language: targetLang,
-          native_language: settings?.native_lang ?? (appLanguage === "pt" ? "pt-BR" : "en"),
-          cefr_level: preset?.cefr_level ?? cefr,
-          topic: preset?.topic ?? (topic.trim() || "daily life"),
-          roleplay_preset_id: preset?.id ?? null,
-          model_name: selectedModel || null,
-          title: preset?.title ?? null,
-        },
-      });
-      if (!response.ok || !data) {
-        Alert.alert(t("talk.title"), "Failed to start session");
+  const handleCreateSession = () => {
+    const preset = roleplays.find((r) => r.id === selectedRoleplayId);
+    const created = db.createSession({
+      target_language: targetLang,
+      native_language: settings.native_lang ?? (appLanguage === "pt" ? "pt-BR" : "en"),
+      cefr_level: preset?.cefr_level ?? cefr,
+      topic: preset?.topic ?? (topic.trim() || "daily life"),
+      roleplay_preset_id: preset?.id ?? null,
+      model_name: activeLlmLabel,
+      title: preset?.title ?? null,
+    });
+    orchestrator.vad.stop();
+    setIsHandsFree(false);
+    setLiveStatus("");
+    refreshSessions();
+    setSessionId(created.id);
+    setTurns([]);
+    setSetupOpen(false);
+  };
+
+  const runTurn = useCallback(
+    async (payload: { audioUri?: string; durationHintSec?: number; text?: string }) => {
+      if (!sessionId) return;
+      if (!hasActiveLlm) {
+        Alert.alert(t("talk.title"), t("talk.setupPrompt"), [
+          { text: t("common.cancel"), style: "cancel" },
+          { text: t("talk.openModelsBtn"), onPress: () => router.push("/models") },
+        ]);
         return;
       }
-      wsClientRef.current?.close();
-      wsClientRef.current = null;
-      setIsHandsFree(false);
-      cache.upsertSessions([data]);
-      setSessionId(data.id);
-      setSetupOpen(false);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const refreshActiveSession = useCallback(async () => {
-    if (!sessionId) return;
-    await syncSessionTurns(sessionId);
-    setTurns(cache.listTurns(sessionId));
-    await syncAll();
-  }, [sessionId, syncSessionTurns, cache, syncAll]);
-
-  const sendRestTurn = async (payload: { audioUri?: string; text?: string }) => {
-    if (!sessionId) return;
-    setBusy(true);
-    try {
-      const turn = await api.submitTurnMultipart(sessionId, {
-        audioUri: payload.audioUri,
-        text: payload.text,
-        model: selectedModel || null,
-      });
-      cache.upsertTurns(sessionId, [turn]);
-      setTurns(cache.listTurns(sessionId));
-      setTextDraft("");
-      for (const clipPath of turn.assistant_audio_urls) {
-        const localUri = await downloadAuthenticatedClip({
-          baseUrl: serverUrl,
-          audioPath: clipPath,
-          headers: api.getRequestHeaders(),
+      setBusy(true);
+      setLiveStatus(payload.audioUri ? t("talk.transcribingStatus") : t("talk.thinkingStatus"));
+      try {
+        await orchestrator.executeTurn({
+          sessionId,
+          audioUri: payload.audioUri,
+          durationHintSec: payload.durationHintSec,
+          text: payload.text,
+          speakReply: true,
         });
-        playbackQueueRef.current?.enqueueUri(localUri);
+        setTurns(db.listTurns(sessionId));
+        if (payload.text) {
+          setTextDraft("");
+        }
+        refreshSessions();
+        refreshAnalytics();
+        setLiveStatus("");
+      } catch (err) {
+        setLiveStatus("");
+        Alert.alert(t("talk.title"), err instanceof Error ? err.message : "On-device turn failed");
+      } finally {
+        setBusy(false);
       }
-    } catch (err) {
-      Alert.alert(t("talk.title"), err instanceof Error ? err.message : "Turn failed");
-    } finally {
-      setBusy(false);
-    }
-  };
+    },
+    [db, hasActiveLlm, orchestrator, refreshAnalytics, refreshSessions, sessionId, t],
+  );
 
   const handleTogglePtt = async () => {
     if (!sessionId || busy || isHandsFree) return;
+    if (!hasActiveLlm || !hasActiveStt) {
+      Alert.alert(t("talk.title"), t("talk.setupPrompt"), [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("talk.openModelsBtn"), onPress: () => router.push("/models") },
+      ]);
+      return;
+    }
+
     if (!isPttRecording) {
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         Alert.alert(t("talk.title"), "Microphone permission is required.");
         return;
       }
-      await configureMobileAudioRouting({ allowsRecording: true, useEarpiece });
-      await pttRecorder.prepareToRecordAsync();
-      pttRecorder.record();
+      tts.stop();
+      await studioRecorder.startRecording({
+        sampleRate: 16000,
+        channels: 1,
+        encoding: "pcm_16bit",
+        output: { primary: { enabled: true } },
+      });
       setIsPttRecording(true);
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } else {
-      await pttRecorder.stop();
+      const recorded = await studioRecorder.stopRecording();
       setIsPttRecording(false);
-      const uri = pttRecorder.uri;
-      if (uri) {
-        await sendRestTurn({ audioUri: uri });
+      if (recorded?.fileUri) {
+        const sec = recorded.durationMs ? Math.round((recorded.durationMs / 1000) * 100) / 100 : 0;
+        await runTurn({ audioUri: recorded.fileUri, durationHintSec: sec });
       }
     }
   };
 
   const handleToggleHandsFree = async () => {
-    if (!sessionId || !accessToken) return;
+    if (!sessionId) return;
     if (isHandsFree) {
       await studioRecorder.stopRecording().catch(() => undefined);
-      wsClientRef.current?.close();
-      wsClientRef.current = null;
+      orchestrator.vad.stop();
       setIsHandsFree(false);
       setLiveStatus("");
+      return;
+    }
+    if (!hasActiveLlm || !hasActiveStt) {
+      Alert.alert(t("talk.title"), t("talk.setupPrompt"), [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("talk.openModelsBtn"), onPress: () => router.push("/models") },
+      ]);
       return;
     }
 
@@ -263,27 +244,22 @@ export default function TalkWorkspaceScreen() {
       return;
     }
 
-    const ws = new MobileVoiceWsClient({
-      wsUrl: buildVoiceWsUrl(serverUrl, sessionId),
-      token: accessToken,
-      deviceHeader,
-      events: {
-        onReady: () => setLiveStatus("Silero VAD"),
-        onSttFinal: (sttText) => setLiveStatus(sttText),
-        onLlmReply: (reply) => setLiveStatus(reply.reply),
-        onTurnDone: () => {
-          setLiveStatus("Silero VAD");
-          void refreshActiveSession();
-        },
-        onCancelled: () => setLiveStatus("Cancelled"),
-        onPlaybackChange: (playing) => setIsAudioPlaying(playing),
-        onError: (msg) => Alert.alert(t("talk.title"), msg),
-        onClose: () => setIsHandsFree(false),
+    await orchestrator.ensureVadLoaded();
+    orchestrator.vad.start({
+      onSpeechStart: () => {
+        tts.stop();
+      },
+      onStateLabel: (st) => {
+        setLiveStatus(st === "speaking" ? t("talk.vadSpeaking") : t("talk.vadListening"));
+      },
+      onUtteranceReady: (wavUri, durationSec) => {
+        void runTurn({ audioUri: wavUri, durationHintSec: durationSec });
+      },
+      onError: (msg) => {
+        Alert.alert(t("talk.title"), msg);
       },
     });
-    wsClientRef.current = ws;
 
-    await configureMobileAudioRouting({ allowsRecording: true, useEarpiece });
     await studioRecorder.startRecording({
       sampleRate: 16000,
       channels: 1,
@@ -291,45 +267,56 @@ export default function TalkWorkspaceScreen() {
       interval: 32,
       output: { primary: { enabled: false } },
       onAudioStream: async (ev) => {
-        ws.sendPcmChunk(ev.data);
+        if (typeof ev.data === "string" || ev.data instanceof Float32Array || ev.data instanceof Int16Array) {
+          orchestrator.vad.feedPcmChunk(ev.data);
+        }
       },
     });
     setIsHandsFree(true);
+    setLiveStatus(t("talk.vadListening"));
   };
 
-  const handleReplayTurn = async (turn: TurnResponse) => {
-    if (!isOnline) return;
-    for (const clipPath of turn.assistant_audio_urls) {
-      const uri = await downloadAuthenticatedClip({
-        baseUrl: serverUrl,
-        audioPath: clipPath,
-        headers: api.getRequestHeaders(),
-      });
-      playbackQueueRef.current?.enqueueUri(uri);
+  const handleReplayTurn = (turn: MessageTurn) => {
+    const lang = activeSession?.target_language ?? targetLang;
+    tts.speak(turn.assistant_reply, {
+      language: lang,
+      rate: settings.tts_speed,
+      interrupt: true,
+    });
+  };
+
+  const handleReplayUserAudio = (audioUri: string) => {
+    try {
+      tts.stop();
+      userPlayerRef.current?.remove();
+      const player = createAudioPlayer(audioUri, { updateInterval: 150 });
+      userPlayerRef.current = player;
+      player.play();
+    } catch {
+      Alert.alert(t("talk.title"), "Local recording unavailable");
     }
   };
 
-  const isMandarinSession = useMemo(() => {
-    const sess = cache.listSessions().find((s) => s.id === sessionId);
-    return (sess?.target_language ?? targetLang) === "zh";
-  }, [cache, sessionId, targetLang]);
+  const isMandarinSession = useMemo(
+    () => (activeSession?.target_language ?? targetLang) === "zh",
+    [activeSession, targetLang],
+  );
 
   return (
     <View style={styles.container}>
       {/* Top status bar */}
       <View style={styles.topBar}>
         <Pressable
-          style={[styles.pill, isOnline ? styles.pillOk : styles.pillWarn]}
-          onPress={() => router.push("/pair")}
+          style={[styles.pill, hasActiveLlm ? styles.pillOk : styles.pillWarn]}
+          onPress={() => router.push("/models")}
         >
-          <Text style={styles.pillText}>{isOnline ? t("common.online") : t("common.offline")}</Text>
+          <Text style={styles.pillText}>
+            {hasActiveLlm ? t("common.readyBadge") : t("common.setupNeededBadge")}
+          </Text>
         </Pressable>
 
         <View style={styles.rowGap}>
-          <Pressable
-            style={styles.pillNeutral}
-            onPress={() => setUseEarpiece(!useEarpiece)}
-          >
+          <Pressable style={styles.pillNeutral} onPress={() => setUseEarpiece(!useEarpiece)}>
             <Text style={styles.pillText}>
               {useEarpiece ? t("talk.earpieceMode") : t("talk.speakerMode")}
             </Text>
@@ -340,11 +327,10 @@ export default function TalkWorkspaceScreen() {
         </View>
       </View>
 
-      {!isOnline && <Text style={styles.offlineBanner}>{t("talk.offlineNotice")}</Text>}
-
-      {!user && isOnline && (
-        <Pressable style={styles.authBanner} onPress={() => router.push("/login")}>
-          <Text style={styles.authBannerText}>{t("talk.authPrompt")}</Text>
+      {!hasActiveLlm && (
+        <Pressable style={styles.setupBanner} onPress={() => router.push("/models")}>
+          <Text style={styles.setupBannerText}>{t("talk.setupPrompt")}</Text>
+          <Text style={styles.setupBannerLink}>{t("talk.openModelsBtn")}</Text>
         </Pressable>
       )}
 
@@ -417,14 +403,17 @@ export default function TalkWorkspaceScreen() {
                   ) : null}
 
                   <View style={styles.turnActions}>
-                    {turn.assistant_audio_urls.length > 0 && (
+                    <Pressable style={styles.actionChip} onPress={() => handleReplayTurn(turn)}>
+                      <Text style={styles.actionChipText}>{t("talk.replayBtn")}</Text>
+                    </Pressable>
+                    {turn.user_audio_uri ? (
                       <Pressable
                         style={styles.actionChip}
-                        onPress={() => void handleReplayTurn(turn)}
+                        onPress={() => handleReplayUserAudio(turn.user_audio_uri!)}
                       >
-                        <Text style={styles.actionChipText}>{t("talk.replayBtn")}</Text>
+                        <Text style={styles.actionChipText}>{t("talk.replayUserBtn")}</Text>
                       </Pressable>
-                    )}
+                    ) : null}
                     {turn.translation ? (
                       <Pressable
                         style={styles.actionChip}
@@ -492,14 +481,8 @@ export default function TalkWorkspaceScreen() {
               </Text>
             </Pressable>
 
-            {(isAudioPlaying || isHandsFree) && (
-              <Pressable
-                style={styles.bargeBtn}
-                onPress={() => {
-                  wsClientRef.current?.sendCancel();
-                  playbackQueueRef.current?.stopAll();
-                }}
-              >
+            {isAudioPlaying && (
+              <Pressable style={styles.bargeBtn} onPress={() => tts.stop()}>
                 <Text style={styles.btnTextWhite}>{t("talk.bargeInStop")}</Text>
               </Pressable>
             )}
@@ -516,7 +499,7 @@ export default function TalkWorkspaceScreen() {
             <Pressable
               style={styles.sendBtn}
               disabled={busy || !textDraft.trim()}
-              onPress={() => void sendRestTurn({ text: textDraft })}
+              onPress={() => void runTurn({ text: textDraft })}
             >
               <Text style={styles.btnTextWhite}>{t("talk.sendBtn")}</Text>
             </Pressable>
@@ -541,8 +524,8 @@ export default function TalkWorkspaceScreen() {
             </View>
             <ScrollView contentContainerStyle={{ gap: 10 }}>
               {inspectTurn?.corrections.length ? (
-                inspectTurn.corrections.map((c) => (
-                  <View key={c.id} style={styles.corrBox}>
+                inspectTurn.corrections.map((c, idx) => (
+                  <View key={`${c.original}-${idx}`} style={styles.corrBox}>
                     <Text style={styles.corrOriginal}>{c.original}</Text>
                     <Text style={styles.corrCorrected}>{c.corrected}</Text>
                     <Text style={styles.corrExpl}>{c.explanation}</Text>
@@ -646,21 +629,11 @@ export default function TalkWorkspaceScreen() {
                 ))}
               </View>
 
-              {models.length > 0 && (
-                <>
+              {activeLlmLabel && (
+                <View style={{ gap: 4 }}>
                   <Text style={styles.label}>{t("talk.modelLabel")}</Text>
-                  <View style={styles.chipWrap}>
-                    {models.map((m) => (
-                      <Pressable
-                        key={m.name}
-                        style={[styles.choiceChip, selectedModel === m.name && styles.choiceChipActive]}
-                        onPress={() => setSelectedModel(m.name)}
-                      >
-                        <Text style={styles.choiceChipText}>{m.name}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                </>
+                  <Text style={styles.mutedText}>{activeLlmLabel}</Text>
+                </View>
               )}
 
               {roleplays.length > 0 && (
@@ -699,11 +672,7 @@ export default function TalkWorkspaceScreen() {
                 />
               )}
 
-              <Pressable
-                style={styles.pttBtn}
-                disabled={busy}
-                onPress={() => void handleCreateSession()}
-              >
+              <Pressable style={styles.pttBtn} disabled={busy} onPress={handleCreateSession}>
                 <Text style={styles.btnTextWhite}>{t("talk.startSessionBtn")}</Text>
               </Pressable>
             </ScrollView>
@@ -740,19 +709,17 @@ const styles = StyleSheet.create({
   pillText: { color: "#F8FAFC", fontSize: 11, fontWeight: "700" },
   newBtn: { backgroundColor: "#6366F1", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
   newBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
-  offlineBanner: {
-    backgroundColor: "#2B1B07",
-    color: "#FDE68A",
-    fontSize: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  authBanner: {
+  setupBanner: {
     backgroundColor: "#1E1B4B",
     paddingHorizontal: 14,
     paddingVertical: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
   },
-  authBannerText: { color: "#E0E7FF", fontSize: 12, fontWeight: "600" },
+  setupBannerText: { color: "#E0E7FF", fontSize: 12, fontWeight: "600", flex: 1 },
+  setupBannerLink: { color: "#A5B4FC", fontSize: 12, fontWeight: "800" },
   pinyinRow: { flexDirection: "row", gap: 8, paddingHorizontal: 14, paddingTop: 8 },
   modeChip: {
     paddingHorizontal: 10,

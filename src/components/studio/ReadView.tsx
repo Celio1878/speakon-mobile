@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from "react-native";
-import type { SpeakOnMobileClient } from "@/api/client";
 import { studioStyles as s } from "@/components/studio/studioStyles";
 import { TonePinyinText } from "@/components/studio/TonePinyinText";
+import type { OnDeviceTurnOrchestrator } from "@/engine/turnOrchestrator";
 import { shouldRevealPinyin, type StudioPinyinFadeMode } from "@/lib/pinyinFade";
 import type { MandarinOfflineStore } from "@/storage/mandarinStore";
 
@@ -26,25 +26,25 @@ interface DisplayPassage {
 
 export function ReadView({
   store,
-  api,
-  isOnline,
-  accessToken,
+  orchestrator,
+  hasActiveLlm,
   isPt,
   nativeLang,
   scriptMode,
   fadeMode,
+  onOpenModels,
   onOpenCharWrite,
   onSpeakText,
   onPracticeTalk,
 }: {
   store: MandarinOfflineStore;
-  api: SpeakOnMobileClient;
-  isOnline: boolean;
-  accessToken: string | null;
+  orchestrator: OnDeviceTurnOrchestrator;
+  hasActiveLlm: boolean;
   isPt: boolean;
   nativeLang: string;
   scriptMode: "simplified" | "traditional";
   fadeMode: StudioPinyinFadeMode;
+  onOpenModels: () => void;
   onOpenCharWrite: (ch: string) => void;
   onSpeakText: (zh: string) => void;
   onPracticeTalk: (zh: string) => void;
@@ -62,13 +62,16 @@ export function ReadView({
   const passages: DisplayPassage[] = [...generatedPassages, ...offlinePassages];
 
   const handleGenerateStory = async () => {
-    if (!isOnline || !accessToken) {
-      Alert.alert(t("studio.title"), t("studio.queuedOfflineMsg"));
+    if (!hasActiveLlm) {
+      Alert.alert(t("studio.title"), t("studio.needModelPrompt"), [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("talk.openModelsBtn"), onPress: onOpenModels },
+      ]);
       return;
     }
     setGenerating(true);
     try {
-      const story = await api.generateStory({
+      const story = await orchestrator.generateStory({
         topic: storyTopic.trim() || "daily life",
         nativeLang,
         hskLevel: hskFilter ?? 2,
@@ -77,7 +80,7 @@ export function ReadView({
       setGeneratedPassages((prev) => [story, ...prev]);
       setStoryTopic("");
     } catch (err) {
-      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Failed");
+      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Story generation failed");
     } finally {
       setGenerating(false);
     }

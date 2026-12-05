@@ -4,12 +4,10 @@ import { useApp } from "@/context/AppContext";
 
 export default function StatsScreen() {
   const { t } = useTranslation();
-  const { cachedAnalytics } = useApp();
+  const { analytics } = useApp();
 
-  const streak = cachedAnalytics?.streak;
-  const speaking = cachedAnalytics?.speakingTime;
-  const pron = cachedAnalytics?.pronunciation;
-  const flagged = pron?.top_flagged_words ?? [];
+  const { streak, speakingTime: speaking, pronunciation: pron } = analytics;
+  const flagged = pron.top_flagged_words ?? [];
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -20,27 +18,27 @@ export default function StatsScreen() {
         <View style={styles.kpiCard}>
           <Text style={styles.kpiLabel}>{t("stats.currentStreak")}</Text>
           <Text style={styles.kpiValue}>
-            {`${streak?.current_streak_days ?? 0} ${t("stats.days")}`}
+            {`${streak.current_streak_days} ${t("stats.days")}`}
           </Text>
         </View>
 
         <View style={styles.kpiCard}>
           <Text style={styles.kpiLabel}>{t("stats.longestStreak")}</Text>
           <Text style={styles.kpiValue}>
-            {`${streak?.longest_streak_days ?? 0} ${t("stats.days")}`}
+            {`${streak.longest_streak_days} ${t("stats.days")}`}
           </Text>
         </View>
 
         <View style={styles.kpiCard}>
           <Text style={styles.kpiLabel}>{t("stats.speakingTime")}</Text>
           <Text style={styles.kpiValue}>
-            {`${Math.round(speaking?.total_speaking_seconds ?? 0)} ${t("stats.seconds")}`}
+            {`${Math.round(speaking.total_speaking_seconds)} ${t("stats.seconds")}`}
           </Text>
         </View>
 
         <View style={styles.kpiCard}>
           <Text style={styles.kpiLabel}>{t("stats.meanScore")}</Text>
-          <Text style={styles.kpiScore}>{`${Math.round(pron?.average_score ?? 0)}%`}</Text>
+          <Text style={styles.kpiScore}>{`${Math.round(pron.average_score)}%`}</Text>
         </View>
       </View>
 

@@ -7,24 +7,17 @@ import type { MandarinOfflineStore } from "@/storage/mandarinStore";
 
 export function ReviewView({
   store,
-  pendingCount,
-  isOnline,
-  onSyncNow,
   onReviewRecorded,
   onOpenCharWrite,
   onSpeakText,
 }: {
   store: MandarinOfflineStore;
-  pendingCount: number;
-  isOnline: boolean;
-  onSyncNow: () => Promise<number>;
   onReviewRecorded: () => void;
   onOpenCharWrite: (ch: string) => void;
   onSpeakText: (zh: string) => void;
 }) {
   const { t } = useTranslation();
   const [revealed, setRevealed] = useState(false);
-  const [syncing, setSyncing] = useState(false);
 
   const dueCards = store.getDueReviewCards(25);
   const current = dueCards[0] ?? null;
@@ -44,28 +37,10 @@ export function ReviewView({
     onReviewRecorded();
   };
 
-  const handleManualSync = async () => {
-    setSyncing(true);
-    try {
-      await onSyncNow();
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   return (
     <View style={s.section}>
       <View style={s.card}>
-        <View style={s.rowBetween}>
-          <Text style={s.cardTitle}>{t("studio.syncPending", { count: pendingCount })}</Text>
-          <Pressable
-            style={[s.primaryBtn, (!isOnline || syncing) && { opacity: 0.6 }]}
-            disabled={!isOnline || syncing}
-            onPress={() => void handleManualSync()}
-          >
-            <Text style={s.btnText}>{t("studio.syncNowBtn")}</Text>
-          </Pressable>
-        </View>
+        <Text style={s.badgeText}>{t("studio.fsrsLocalBadge")}</Text>
       </View>
 
       <View style={s.card}>

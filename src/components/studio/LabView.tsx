@@ -1,32 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
-import type { SpeakOnMobileClient } from "@/api/client";
+import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from "react-native";
 import { studioStyles as s } from "@/components/studio/studioStyles";
 import { TonePinyinText } from "@/components/studio/TonePinyinText";
+import type { OnDeviceTurnOrchestrator } from "@/engine/turnOrchestrator";
 import type { MandarinOfflineStore } from "@/storage/mandarinStore";
 
 export function LabView({
   store,
-  api,
-  isOnline,
-  accessToken,
+  orchestrator,
+  hasActiveLlm,
   isPt,
   nativeLang,
   initialText,
-  onQueueChanged,
+  onOpenModels,
   onOpenCharWrite,
   onSpeakText,
   onPracticeTalk,
 }: {
   store: MandarinOfflineStore;
-  api: SpeakOnMobileClient;
-  isOnline: boolean;
-  accessToken: string | null;
+  orchestrator: OnDeviceTurnOrchestrator;
+  hasActiveLlm: boolean;
   isPt: boolean;
   nativeLang: string;
   initialText?: string;
-  onQueueChanged: () => void;
+  onOpenModels: () => void;
   onOpenCharWrite: (ch: string) => void;
   onSpeakText: (zh: string) => void;
   onPracticeTalk: (zh: string) => void;
@@ -39,8 +37,8 @@ export function LabView({
   const [dissectResult, setDissectResult] = useState<Record<string, unknown> | null>(null);
   const [nuanceResult, setNuanceResult] = useState<Record<string, unknown> | null>(null);
   const [composeResult, setComposeResult] = useState<Record<string, unknown> | null>(null);
-  const [queuedMsg, setQueuedMsg] = useState("");
   const [busyKind, setBusyKind] = useState<"dissect" | "nuance" | "compose" | null>(null);
+  const [cacheTick, setCacheTick] = useState(0);
 
   useEffect(() => {
     if (initialText?.trim()) {
@@ -49,28 +47,30 @@ export function LabView({
   }, [initialText]);
 
   const offlineNuances = useMemo(() => store.getNuancePairs(), [store]);
-  const queuedItems = store.listQueuedAiRequests();
-  const cachedResults = store.listCachedAiResults().slice(0, 5);
+  const cachedResults = useMemo(() => store.listCachedAiResults().slice(0, 5), [store, cacheTick]);
+
+  const promptForModels = () => {
+    Alert.alert(t("studio.title"), t("studio.needModelPrompt"), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("talk.openModelsBtn"), onPress: onOpenModels },
+    ]);
+  };
 
   const runDissect = async () => {
     const clean = dissectInput.trim();
     if (!clean) return;
-    setQueuedMsg("");
-    if (!isOnline || !accessToken) {
-      store.enqueueOfflineAiRequest({ kind: "dissect", text: clean, nativeLang, hskLevel: 2 });
-      onQueueChanged();
-      setQueuedMsg(t("studio.queuedOfflineMsg"));
+    if (!hasActiveLlm) {
+      promptForModels();
       return;
     }
     setBusyKind("dissect");
     try {
-      const res = await api.dissectSentence({ text: clean, nativeLang, hskLevel: 2 });
+      const res = await orchestrator.dissectSentence({ text: clean, nativeLang, hskLevel: 2 });
       store.saveCachedAiResult(`dissect:${clean}`, "dissect", res);
       setDissectResult(res as unknown as Record<string, unknown>);
-    } catch {
-      store.enqueueOfflineAiRequest({ kind: "dissect", text: clean, nativeLang, hskLevel: 2 });
-      onQueueChanged();
-      setQueuedMsg(t("studio.queuedOfflineMsg"));
+      setCacheTick((x) => x + 1);
+    } catch (err) {
+      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Failed to dissect");
     } finally {
       setBusyKind(null);
     }
@@ -82,22 +82,18 @@ export function LabView({
       .map((w) => w.trim())
       .filter(Boolean);
     if (words.length < 2) return;
-    setQueuedMsg("");
-    if (!isOnline || !accessToken) {
-      store.enqueueOfflineAiRequest({ kind: "nuance", words, nativeLang, hskLevel: 2 });
-      onQueueChanged();
-      setQueuedMsg(t("studio.queuedOfflineMsg"));
+    if (!hasActiveLlm) {
+      promptForModels();
       return;
     }
     setBusyKind("nuance");
     try {
-      const res = await api.compareNuance({ words, nativeLang });
+      const res = await orchestrator.compareNuance({ words, nativeLang });
       store.saveCachedAiResult(`nuance:${words.join(",")}`, "nuance", res);
       setNuanceResult(res as unknown as Record<string, unknown>);
-    } catch {
-      store.enqueueOfflineAiRequest({ kind: "nuance", words, nativeLang, hskLevel: 2 });
-      onQueueChanged();
-      setQueuedMsg(t("studio.queuedOfflineMsg"));
+      setCacheTick((x) => x + 1);
+    } catch (err) {
+      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Failed to compare");
     } finally {
       setBusyKind(null);
     }
@@ -106,22 +102,18 @@ export function LabView({
   const runCompose = async () => {
     const clean = composeInput.trim();
     if (!clean) return;
-    setQueuedMsg("");
-    if (!isOnline || !accessToken) {
-      store.enqueueOfflineAiRequest({ kind: "compose", text: clean, nativeLang, hskLevel: 2 });
-      onQueueChanged();
-      setQueuedMsg(t("studio.queuedOfflineMsg"));
+    if (!hasActiveLlm) {
+      promptForModels();
       return;
     }
     setBusyKind("compose");
     try {
-      const res = await api.coachComposition({ text: clean, nativeLang, hskLevel: 2 });
+      const res = await orchestrator.coachComposition({ text: clean, nativeLang, hskLevel: 2 });
       store.saveCachedAiResult(`compose:${clean}`, "compose", res);
       setComposeResult(res as unknown as Record<string, unknown>);
-    } catch {
-      store.enqueueOfflineAiRequest({ kind: "compose", text: clean, nativeLang, hskLevel: 2 });
-      onQueueChanged();
-      setQueuedMsg(t("studio.queuedOfflineMsg"));
+      setCacheTick((x) => x + 1);
+    } catch (err) {
+      Alert.alert(t("studio.title"), err instanceof Error ? err.message : "Failed to coach");
     } finally {
       setBusyKind(null);
     }
@@ -129,12 +121,11 @@ export function LabView({
 
   return (
     <View style={s.section}>
-      {queuedMsg ? <Text style={s.warnText}>{queuedMsg}</Text> : null}
-      {queuedItems.length > 0 ? (
-        <View style={s.card}>
-          <Text style={s.warnText}>{t("studio.queueStatus", { count: queuedItems.length })}</Text>
-        </View>
-      ) : null}
+      {!hasActiveLlm && (
+        <Pressable style={s.card} onPress={onOpenModels}>
+          <Text style={s.warnText}>{t("studio.needModelPrompt")}</Text>
+        </Pressable>
+      )}
 
       <View style={s.card}>
         <Text style={s.cardTitle}>{t("studio.dissectTitle")}</Text>

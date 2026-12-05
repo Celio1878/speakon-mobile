@@ -1,9 +1,11 @@
 import * as SQLite from "expo-sqlite";
-import { MobileOfflineCache, type SqlBindParam, type SqliteDriver } from "./offlineCache";
+import { LocalSpeakOnDb } from "@/storage/localDatabase";
+import type { SqlBindParam, SqliteDriver } from "@/storage/sqliteTypes";
 
-export * from "./offlineCache";
+export * from "@/storage/localDatabase";
+export * from "@/storage/sqliteTypes";
 
-export function createExpoSqliteDriver(dbName = "speakon_mobile.db"): SqliteDriver {
+export function createExpoSqliteDriver(dbName = "speakon_local.db"): SqliteDriver {
   const db = SQLite.openDatabaseSync(dbName);
   return {
     execSync: (sql) => {
@@ -21,4 +23,4 @@ export function createExpoSqliteDriver(dbName = "speakon_mobile.db"): SqliteDriv
   };
 }
 
-export { MobileOfflineCache };
+export { LocalSpeakOnDb };

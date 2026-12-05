@@ -9,8 +9,9 @@ import {
   type StrokePolyline,
   validateStrokeOrder,
 } from "@/lib/strokeMatcher";
+import { LocalSpeakOnDb } from "@/storage/localDatabase";
 import { MandarinOfflineStore } from "@/storage/mandarinStore";
-import { MobileOfflineCache, type SqliteDriver } from "@/storage/offlineCache";
+import type { SqliteDriver } from "@/storage/sqliteTypes";
 
 function createBunSqliteDriver(): SqliteDriver {
   const db = new Database(":memory:");
@@ -117,9 +118,9 @@ describe("Mandarin Studio shared stroke & fade helpers", () => {
 });
 
 describe("MandarinOfflineStore (ts-fsrs + SQLite WAL + offline pack)", () => {
-  it("records offline reviews/attempts/AI queue, delta-syncs, and queries attached SQLite pack", () => {
+  it("records local FSRS reviews, writing attempts, cached AI results, and queries attached SQLite pack", () => {
     const userDb = createBunSqliteDriver();
-    new MobileOfflineCache(userDb);
+    new LocalSpeakOnDb(userDb);
     const store = new MandarinOfflineStore(userDb);
 
     // Offline FSRS review scheduling via ts-fsrs
@@ -143,53 +144,9 @@ describe("MandarinOfflineStore (ts-fsrs + SQLite WAL + offline pack)", () => {
       strokesCompleted: 2,
       durationMs: 1800,
     });
-    const aiId = store.enqueueOfflineAiRequest({
-      kind: "dissect",
-      text: "我喜欢喝茶",
-      nativeLang: "pt-BR",
-      hskLevel: 1,
-    });
 
-    expect(store.getPendingQueueCounts()).toEqual({
-      reviewLogs: 1,
-      writingAttempts: 1,
-      queuedAi: 1,
-    });
-
-    const payload = store.buildSyncPayload();
-    expect(payload.review_logs.length).toBe(1);
-    expect(payload.writing_attempts.length).toBe(1);
-    expect(payload.queued_ai_requests[0]?.client_id).toBe(aiId);
-
-    store.markSynced({
-      reviewLogIds: payload.review_logs.map((r) => r.id),
-      writingAttemptIds: payload.writing_attempts.map((w) => w.id),
-      queuedAiIds: [aiId],
-      queuedAiResults: [
-        {
-          client_id: aiId,
-          kind: "dissect",
-          result: { natural_translation: "Eu gosto de beber chá." },
-        },
-      ],
-      serverStudyItems: [
-        {
-          target_key: "人",
-          item_type: "hanzi",
-          hsk_level: 1,
-          due_at: "2026-12-06T10:00:00.000Z",
-          reps: 4,
-          lapses: 0,
-          state: "review",
-          updated_at: "2026-12-04T12:00:00.000Z",
-        },
-      ],
-    });
-
-    expect(store.getPendingQueueCounts()).toEqual({
-      reviewLogs: 0,
-      writingAttempts: 0,
-      queuedAi: 0,
+    store.saveCachedAiResult("dissect:我喜欢喝茶", "dissect", {
+      natural_translation: "Eu gosto de beber chá.",
     });
     expect(store.listCachedAiResults("dissect")[0]?.result.natural_translation).toBe(
       "Eu gosto de beber chá.",

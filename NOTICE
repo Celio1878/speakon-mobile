@@ -3,9 +3,17 @@ Copyright 2026 Celio Vieira
 
 This product includes software developed within the Aldeon Ecosystem.
 
-Third-Party Offline Datasets & Packages (downloaded/synced at runtime or build time with attribution):
-- CC-CEDICT (MDBG, CC BY-SA 4.0)
-- Make Me a Hanzi (Arphic Public License / LGPL)
-- complete-hsk-vocabulary (drkameleon, MIT)
+Third-Party On-Device AI Engines, Libraries & Runtime Datasets (Apache-2.0 / MIT compatible):
+- llama.rn & llama.cpp (MIT)
+- whisper.rn & whisper.cpp (MIT)
+- Silero VAD v6.2.0 (MIT)
+- Qwen2.5-0.5B-Instruct / Qwen2.5-1.5B-Instruct / Qwen3-1.7B GGUF weights (Apache-2.0)
+- expo-speech, expo-device, expo-sharing, expo-sqlite, expo-audio (MIT)
+- @noble/hashes (MIT)
+- pinyin-pro (MIT)
 - ts-fsrs (MIT)
 - hanzi-writer (MIT geometric stroke matching reference & Make Me a Hanzi coordinate conventions)
+- Third-party Mandarin SQLite packs fetched/imported optionally at runtime:
+  - CC-CEDICT (MDBG, CC BY-SA 4.0)
+  - Make Me a Hanzi (Arphic Public License / LGPL)
+  - complete-hsk-vocabulary (drkameleon, MIT)
