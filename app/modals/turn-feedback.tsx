@@ -16,46 +16,44 @@ export default function TurnFeedbackSheetScreen() {
 	}, [db, params.sessionId, params.turnId]);
 
 	return (
-		<View style={styles.container}>
-			<ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-				<SheetHeader title={t('talk.correctionsHeading')} />
+		<ScrollView style={styles.container} contentContainerStyle={styles.content}>
+			<SheetHeader title={t('talk.correctionsHeading')} />
 
-				{turn?.corrections.length ? (
-					turn.corrections.map((c, idx) => (
-						<View key={`${c.original}-${idx}`} style={styles.corrBox}>
-							<Text style={styles.corrOriginal}>{c.original}</Text>
-							<Text style={styles.corrCorrected}>{c.corrected}</Text>
-							<Text style={styles.corrExpl}>{c.explanation}</Text>
-						</View>
-					))
-				) : (
-					<Text style={styles.mutedText}>{t('talk.noCorrections')}</Text>
-				)}
-
-				{turn?.pronunciation && (
-					<View style={styles.pronBox}>
-						<Text style={styles.subHeading}>{t('talk.pronunciationHeading')}</Text>
-						<Text style={styles.pronMean}>
-							{t('talk.pronunciationMean', {
-								score: Math.round(turn.pronunciation.overall_score),
-							})}
-						</Text>
-						<View style={styles.wordWrap}>
-							{(turn.pronunciation.words ?? []).map((w, i) => (
-								<View
-									key={`${w.text}-${i}`}
-									style={[styles.wordChip, w.flagged && styles.wordChipFlagged]}
-								>
-									<Text style={styles.wordChipText}>
-										{`${w.text} (${Math.round(w.probability * 100)}%)`}
-									</Text>
-								</View>
-							))}
-						</View>
+			{turn?.corrections.length ? (
+				turn.corrections.map((c, idx) => (
+					<View key={`${c.original}-${idx}`} style={styles.corrBox}>
+						<Text style={styles.corrOriginal}>{c.original}</Text>
+						<Text style={styles.corrCorrected}>{c.corrected}</Text>
+						<Text style={styles.corrExpl}>{c.explanation}</Text>
 					</View>
-				)}
-			</ScrollView>
-		</View>
+				))
+			) : (
+				<Text style={styles.mutedText}>{t('talk.noCorrections')}</Text>
+			)}
+
+			{turn?.pronunciation && (
+				<View style={styles.pronBox}>
+					<Text style={styles.subHeading}>{t('talk.pronunciationHeading')}</Text>
+					<Text style={styles.pronMean}>
+						{t('talk.pronunciationMean', {
+							score: Math.round(turn.pronunciation.overall_score),
+						})}
+					</Text>
+					<View style={styles.wordWrap}>
+						{(turn.pronunciation.words ?? []).map((w, i) => (
+							<View
+								key={`${w.text}-${i}`}
+								style={[styles.wordChip, w.flagged && styles.wordChipFlagged]}
+							>
+								<Text style={styles.wordChipText}>
+									{`${w.text} (${Math.round(w.probability * 100)}%)`}
+								</Text>
+							</View>
+						))}
+					</View>
+				</View>
+			)}
+		</ScrollView>
 	);
 }
 
@@ -63,7 +61,7 @@ const styles = StyleSheet.create({
 	container: { flex: 1, backgroundColor: '#0B1124' },
 	scroll: { flex: 1 },
 	content: {
-		paddingHorizontal: 18,
+		paddingHorizontal: 16,
 		paddingTop: Platform.OS === 'ios' ? 18 : 16,
 		paddingBottom: 36,
 		gap: 12,

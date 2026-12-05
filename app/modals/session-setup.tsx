@@ -62,17 +62,34 @@ export default function SessionSetupSheetScreen() {
 	};
 
 	return (
-		<View style={styles.container}>
-			<ScrollView
-				style={styles.scroll}
-				contentContainerStyle={styles.content}
-				keyboardShouldPersistTaps='handled'
-			>
-				<SheetHeader title={t('talk.newSessionBtn')} />
+		<ScrollView style={styles.container} contentContainerStyle={styles.content}>
+			<SheetHeader title={t('talk.newSessionBtn')} />
 
-				<Text style={styles.label}>{t('talk.tier1Label')}</Text>
+			<Text style={styles.label}>{t('talk.tier1Label')}</Text>
+			<View style={styles.chipWrap}>
+				{TIER1_LANGUAGES.map((l) => (
+					<Pressable
+						key={l.code}
+						style={[styles.choiceChip, targetLang === l.code && styles.choiceChipActive]}
+						onPress={() => {
+							setTargetLang(l.code);
+							setSelectedRoleplayId('');
+						}}
+					>
+						<Text style={styles.choiceChipText}>{appLanguage === 'pt' ? l.labelPt : l.labelEn}</Text>
+					</Pressable>
+				))}
+			</View>
+
+			<Pressable onPress={() => setShowTier2((prev) => !prev)}>
+				<Text style={styles.toggleLink}>
+					{showTier2 ? t('talk.hideTier2') : t('talk.allLangsToggle')}
+				</Text>
+			</Pressable>
+
+			{showTier2 && (
 				<View style={styles.chipWrap}>
-					{TIER1_LANGUAGES.map((l) => (
+					{TIER2_LANGUAGES.map((l) => (
 						<Pressable
 							key={l.code}
 							style={[styles.choiceChip, targetLang === l.code && styles.choiceChipActive]}
@@ -85,101 +102,72 @@ export default function SessionSetupSheetScreen() {
 						</Pressable>
 					))}
 				</View>
+			)}
 
-				<Pressable onPress={() => setShowTier2((prev) => !prev)}>
-					<Text style={styles.toggleLink}>
-						{showTier2 ? t('talk.hideTier2') : t('talk.allLangsToggle')}
-					</Text>
-				</Pressable>
+			<Text style={styles.label}>{t('talk.cefrLabel')}</Text>
+			<View style={styles.chipWrap}>
+				{CEFR_LEVELS.map((lvl) => (
+					<Pressable
+						key={lvl}
+						style={[styles.choiceChip, cefr === lvl && styles.choiceChipActive]}
+						onPress={() => setCefr(lvl)}
+					>
+						<Text style={styles.choiceChipText}>{lvl}</Text>
+					</Pressable>
+				))}
+			</View>
 
-				{showTier2 && (
+			{activeLlmLabel && (
+				<View style={{ gap: 4 }}>
+					<Text style={styles.label}>{t('talk.modelLabel')}</Text>
+					<Text style={styles.mutedText}>{activeLlmLabel}</Text>
+				</View>
+			)}
+
+			{roleplays.length > 0 && (
+				<>
+					<Text style={styles.label}>{t('talk.roleplayLabel')}</Text>
 					<View style={styles.chipWrap}>
-						{TIER2_LANGUAGES.map((l) => (
+						<Pressable
+							style={[styles.choiceChip, selectedRoleplayId === '' && styles.choiceChipActive]}
+							onPress={() => setSelectedRoleplayId('')}
+						>
+							<Text style={styles.choiceChipText}>{t('talk.freeTopic')}</Text>
+						</Pressable>
+						{roleplays.map((rp) => (
 							<Pressable
-								key={l.code}
-								style={[styles.choiceChip, targetLang === l.code && styles.choiceChipActive]}
-								onPress={() => {
-									setTargetLang(l.code);
-									setSelectedRoleplayId('');
-								}}
+								key={rp.id}
+								style={[styles.choiceChip, selectedRoleplayId === rp.id && styles.choiceChipActive]}
+								onPress={() => setSelectedRoleplayId(rp.id)}
 							>
-								<Text style={styles.choiceChipText}>
-									{appLanguage === 'pt' ? l.labelPt : l.labelEn}
-								</Text>
+								<Text style={styles.choiceChipText}>{`${rp.cefr_level} · ${rp.title}`}</Text>
 							</Pressable>
 						))}
 					</View>
-				)}
+				</>
+			)}
 
-				<Text style={styles.label}>{t('talk.cefrLabel')}</Text>
-				<View style={styles.chipWrap}>
-					{CEFR_LEVELS.map((lvl) => (
-						<Pressable
-							key={lvl}
-							style={[styles.choiceChip, cefr === lvl && styles.choiceChipActive]}
-							onPress={() => setCefr(lvl)}
-						>
-							<Text style={styles.choiceChipText}>{lvl}</Text>
-						</Pressable>
-					))}
-				</View>
+			{!selectedRoleplayId && (
+				<TextInput
+					style={styles.textInput}
+					value={topic}
+					onChangeText={setTopic}
+					placeholder={t('talk.topicPlaceholder')}
+					placeholderTextColor='#64748B'
+				/>
+			)}
 
-				{activeLlmLabel && (
-					<View style={{ gap: 4 }}>
-						<Text style={styles.label}>{t('talk.modelLabel')}</Text>
-						<Text style={styles.mutedText}>{activeLlmLabel}</Text>
-					</View>
-				)}
-
-				{roleplays.length > 0 && (
-					<>
-						<Text style={styles.label}>{t('talk.roleplayLabel')}</Text>
-						<View style={styles.chipWrap}>
-							<Pressable
-								style={[styles.choiceChip, selectedRoleplayId === '' && styles.choiceChipActive]}
-								onPress={() => setSelectedRoleplayId('')}
-							>
-								<Text style={styles.choiceChipText}>{t('talk.freeTopic')}</Text>
-							</Pressable>
-							{roleplays.map((rp) => (
-								<Pressable
-									key={rp.id}
-									style={[
-										styles.choiceChip,
-										selectedRoleplayId === rp.id && styles.choiceChipActive,
-									]}
-									onPress={() => setSelectedRoleplayId(rp.id)}
-								>
-									<Text style={styles.choiceChipText}>{`${rp.cefr_level} · ${rp.title}`}</Text>
-								</Pressable>
-							))}
-						</View>
-					</>
-				)}
-
-				{!selectedRoleplayId && (
-					<TextInput
-						style={styles.textInput}
-						value={topic}
-						onChangeText={setTopic}
-						placeholder={t('talk.topicPlaceholder')}
-						placeholderTextColor='#64748B'
-					/>
-				)}
-
-				<Pressable style={styles.startBtn} onPress={handleCreateSession}>
-					<Text style={styles.btnTextWhite}>{t('talk.startSessionBtn')}</Text>
-				</Pressable>
-			</ScrollView>
-		</View>
+			<Pressable style={styles.startBtn} onPress={handleCreateSession}>
+				<Text style={styles.btnTextWhite}>{t('talk.startSessionBtn')}</Text>
+			</Pressable>
+		</ScrollView>
 	);
 }
 
 const styles = StyleSheet.create({
 	container: { flex: 1, backgroundColor: '#0B1124' },
-	scroll: { flex: 1 },
 	content: {
-		paddingHorizontal: 18,
+		paddingHorizontal: 16,
 		paddingTop: Platform.OS === 'ios' ? 18 : 16,
 		paddingBottom: 36,
 		gap: 12,
