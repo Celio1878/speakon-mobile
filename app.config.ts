@@ -1,5 +1,5 @@
-import type { ConfigContext, ExpoConfig } from '@expo/config';
-import { AndroidConfig, type ConfigPlugin, withGradleProperties } from '@expo/config-plugins';
+import type { ConfigContext, ExpoConfig } from 'expo/config';
+import { AndroidConfig, type ConfigPlugin, withGradleProperties } from 'expo/config-plugins';
 import { version } from './package.json';
 
 const withCustomGradleJvmArgs: ConfigPlugin = (config) => {
@@ -24,6 +24,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 	const isArm64Only =
 		process.env.EAS_BUILD_PROFILE === 'production' || process.env.SPEAKON_ANDROID_ARM64_ONLY === '1';
 	const buildArchs = isArm64Only ? ['arm64-v8a'] : ['arm64-v8a', 'x86_64'];
+	const enableIosMemoryEntitlements = process.env.SPEAKON_IOS_LARGE_MEMORY === '1';
 	const easProjectId =
 		process.env.EXPO_PUBLIC_EAS_PROJECT_ID?.trim() || '786e5c5d-c515-47e4-ad16-9f28d1d7dc1b';
 
@@ -48,7 +49,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 			},
 		],
 		'@siteed/audio-studio',
-		'llama.rn',
+		[
+			'llama.rn',
+			{
+				enableEntitlements: enableIosMemoryEntitlements,
+			},
+		],
 		[
 			'expo-build-properties',
 			{

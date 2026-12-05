@@ -1,5 +1,6 @@
-import { Directory, DownloadTask, File, Paths } from "expo-file-system";
+import { Directory, DownloadTask, File, FileMode, Paths } from "expo-file-system";
 import * as SQLite from "expo-sqlite";
+import { pickSingleFileSafely } from "@/models/filePicker";
 import { computeFileSha256Streaming } from "@/models/streamingSha256";
 import type { MandarinPackManifestInfo } from "@/storage/mandarinStore";
 import type { SqlBindParam, SqliteDriver } from "@/storage/sqliteTypes";
@@ -39,9 +40,9 @@ export function openOfflinePackDriver(): SqliteDriver | null {
 }
 
 function validateSqliteHeader(file: File): void {
-  const handle = file.open();
+  const handle = file.open(FileMode.ReadOnly);
   try {
-    const header = handle.readBytes(16);
+    const header = handle.readBytesSync(16);
     const ascii = String.fromCharCode(...Array.from(header.slice(0, 15)));
     if (!ascii.startsWith("SQLite format 3")) {
       throw new Error("Selected file is not a valid SQLite 3 database");
@@ -89,14 +90,23 @@ export async function downloadAndInstallPublicMandarinPack(params: {
       );
     },
   });
-  const downloaded = await task.downloadAsync();
+  let downloaded: File | null = null;
+  try {
+    downloaded = await task.downloadAsync();
+  } finally {
+    try {
+      task.release();
+    } catch {
+      // Safe cleanup.
+    }
+  }
   if (!downloaded) {
     throw new Error("Mandarin pack download cancelled");
   }
 
   const actualHex = await computeFileSha256Streaming(downloaded);
   if (actualHex.toLowerCase() !== params.entry.sha256.toLowerCase()) {
-    downloaded.delete();
+    if (downloaded.exists) downloaded.delete();
     throw new Error(
       `Offline pack SHA-256 mismatch: expected ${params.entry.sha256}, got ${actualHex}`,
     );
@@ -111,7 +121,7 @@ export async function downloadAndInstallPublicMandarinPack(params: {
   if (destFile.exists) {
     destFile.delete();
   }
-  downloaded.move(destFile);
+  await downloaded.move(destFile, { overwrite: true });
 
   const driver = openOfflinePackDriver();
   if (!driver) {
@@ -135,11 +145,10 @@ export async function downloadAndInstallPublicMandarinPack(params: {
 export async function importLocalMandarinPack(
   tier: "starter" | "full" = "full",
 ): Promise<{ info: MandarinPackManifestInfo; driver: SqliteDriver } | null> {
-  const picked = await File.pickFileAsync({ multipleFiles: false });
-  if (picked.canceled || !picked.result) {
+  const sourceFile = await pickSingleFileSafely();
+  if (!sourceFile) {
     return null;
   }
-  const sourceFile = picked.result;
   validateSqliteHeader(sourceFile);
   const digest = await computeFileSha256Streaming(sourceFile);
 
@@ -151,7 +160,7 @@ export async function importLocalMandarinPack(
   if (destFile.exists) {
     destFile.delete();
   }
-  sourceFile.copy(destFile);
+  await sourceFile.copy(destFile, { overwrite: true });
 
   const driver = openOfflinePackDriver();
   if (!driver) {

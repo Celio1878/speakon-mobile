@@ -6,6 +6,24 @@ import { useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { AppProvider } from "@/context/AppContext";
 
+const FORM_SHEET_BASE = {
+  headerShown: false,
+  animation: "slide_from_bottom" as const,
+  sheetGrabberVisible: true,
+  presentation: "formSheet" as const,
+  animationDuration: 500,
+  fullScreenGestureEnabled: true,
+  animationMatchesGesture: true,
+  gestureDirection: "vertical" as const,
+  sheetCornerRadius: 28,
+  sheetExpandsWhenScrolledToEdge: true,
+  sheetElevation: 24,
+  contentStyle: {
+    flex: 1,
+    backgroundColor: "#0B1124",
+  },
+};
+
 export default function RootLayout() {
   const [queryClient] = useState(
     () =>
@@ -32,7 +50,23 @@ export default function RootLayout() {
             }}
           >
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen name="models" options={{ title: "On-Device AI Models" }} />
+            <Stack.Screen
+              name="models"
+              options={{
+                ...FORM_SHEET_BASE,
+                sheetAllowedDetents: [0.7, 1],
+              }}
+            />
+            {["modals/session-setup", "modals/turn-feedback"].map((screenName) => (
+              <Stack.Screen
+                key={screenName}
+                name={screenName}
+                options={{
+                  ...FORM_SHEET_BASE,
+                  sheetAllowedDetents: [0.65, 0.95],
+                }}
+              />
+            ))}
           </Stack>
         </AppProvider>
       </QueryClientProvider>

@@ -1,17 +1,24 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { SheetHeader } from "@/components/ui/SheetHeader";
 import { useApp } from "@/context/AppContext";
 import type { VoiceReadinessEntry } from "@/engine/ttsService";
 import {
   MODEL_TIERS,
+  TIER_ORDER,
   formatBytesCompact,
   getArtifactsForTier,
+  getTierInstallSummary,
 } from "@/models/catalog";
 import { getAvailableStorageBytes } from "@/models/modelManager";
 import type { ModelTierId } from "@/types/domain";
 
-const TIER_ORDER: ModelTierId[] = ["lite", "balanced", "pro"];
+const TIER_SHORT_KEYS: Record<ModelTierId, string> = {
+  lite: "models.tierShortLite",
+  balanced: "models.tierShortBalanced",
+  pro: "models.tierShortPro",
+};
 
 const VOICE_SAMPLES: Record<string, string> = {
   en: "Hello! Ready to practice English offline.",
@@ -32,6 +39,7 @@ export default function ModelsManagerScreen() {
     installedModels,
     downloadProgress,
     downloadTier,
+    reinstallTier,
     pauseDownload,
     resumeDownload,
     cancelDownload,
@@ -51,6 +59,8 @@ export default function ModelsManagerScreen() {
     try {
       const list = await tts.checkVoiceReadiness();
       setVoices(list);
+    } catch {
+      setVoices([]);
     } finally {
       setCheckingVoices(false);
     }
@@ -83,6 +93,52 @@ export default function ModelsManagerScreen() {
     }
   };
 
+  const handleActivateTier = async (tier: ModelTierId) => {
+    try {
+      await activateTier(tier);
+    } catch (err) {
+      Alert.alert(t("models.title"), err instanceof Error ? err.message : "Failed to switch tier");
+    }
+  };
+
+  const confirmDeleteTier = (tier: ModelTierId) => {
+    const label = t(TIER_SHORT_KEYS[tier]);
+    Alert.alert(
+      t("models.confirmDeleteTitle", { tier: label }),
+      t("models.confirmDeleteBody", { tier: label }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("models.deleteTierBtn"),
+          style: "destructive",
+          onPress: () => void deleteModelTier(tier),
+        },
+      ],
+    );
+  };
+
+  const confirmReinstallTier = (tier: ModelTierId) => {
+    const label = t(TIER_SHORT_KEYS[tier]);
+    Alert.alert(
+      t("models.confirmReinstallTitle", { tier: label }),
+      t("models.confirmReinstallBody", { tier: label }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        {
+          text: t("models.reinstallTierBtn"),
+          onPress: () => {
+            void reinstallTier(tier).catch((err) => {
+              Alert.alert(
+                t("models.title"),
+                err instanceof Error ? err.message : "Reinstall failed",
+              );
+            });
+          },
+        },
+      ],
+    );
+  };
+
   const handleImportFile = async () => {
     try {
       const res = await importLocalModel();
@@ -101,8 +157,11 @@ export default function ModelsManagerScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>{t("models.title")}</Text>
-      <Text style={styles.subtitle}>{t("models.subtitle")}</Text>
+      <SheetHeader
+        title={t("models.title")}
+        subtitle={t("models.subtitle")}
+        closeLabel={t("common.close")}
+      />
 
       {/* Device Capabilities Summary */}
       <View style={styles.card}>
@@ -120,6 +179,35 @@ export default function ModelsManagerScreen() {
             mode: settings.memory_mode,
           })}
         </Text>
+        <Text style={styles.sectionSubLabel}>{t("models.tierSelectorLabel")}</Text>
+        <View style={styles.tierSwitchRow}>
+          {TIER_ORDER.map((tierId) => {
+            const summary = getTierInstallSummary(tierId, installedModels, settings);
+            const isComplete = summary.status === "active" || summary.status === "installed";
+            return (
+              <Pressable
+                key={tierId}
+                disabled={isDownloading}
+                style={[
+                  styles.tierPill,
+                  isComplete && styles.tierPillInstalled,
+                  summary.isActive && styles.tierPillActive,
+                ]}
+                onPress={() => {
+                  if (isComplete) {
+                    void handleActivateTier(tierId);
+                  } else {
+                    void handleDownloadTier(tierId);
+                  }
+                }}
+              >
+                <Text style={styles.tierPillText}>
+                  {`${summary.isActive ? "● " : isComplete ? "✓ " : ""}${t(TIER_SHORT_KEYS[tierId])}`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {/* Active Download Banner */}
@@ -161,16 +249,32 @@ export default function ModelsManagerScreen() {
       {TIER_ORDER.map((tierId) => {
         const tier = MODEL_TIERS[tierId];
         const artifacts = getArtifactsForTier(tierId);
-        const allInstalled = artifacts.every((a) => installedIds.has(a.id));
-        const isActive = settings.active_tier === tierId && allInstalled;
+        const summary = getTierInstallSummary(tierId, installedModels, settings);
+        const badgeStyle =
+          summary.status === "active"
+            ? styles.badgeActive
+            : summary.status === "installed"
+              ? styles.badgeOk
+              : summary.status === "partial"
+                ? styles.badgePartial
+                : styles.badgeWarn;
+        const badgeLabel =
+          summary.status === "active"
+            ? t("models.activeBadge")
+            : summary.status === "installed"
+              ? t("models.installedBadge")
+              : summary.status === "partial"
+                ? t("models.partialBadge", {
+                    installed: summary.installedCount,
+                    total: summary.totalCount,
+                  })
+                : t("models.missingBadge");
 
         return (
-          <View key={tierId} style={[styles.card, isActive && styles.cardActive]}>
+          <View key={tierId} style={[styles.card, summary.isActive && styles.cardActive]}>
             <View style={styles.rowBetween}>
               <Text style={styles.sectionTitle}>{t(tier.titleKey)}</Text>
-              <Text style={allInstalled ? styles.badgeOk : styles.badgeWarn}>
-                {allInstalled ? t("models.installedBadge") : t("models.missingBadge")}
-              </Text>
+              <Text style={badgeStyle}>{badgeLabel}</Text>
             </View>
             <Text style={styles.muted}>{t(tier.descKey)}</Text>
 
@@ -183,7 +287,7 @@ export default function ModelsManagerScreen() {
             </View>
 
             <View style={styles.row}>
-              {!allInstalled ? (
+              {summary.status === "missing" ? (
                 <Pressable
                   style={[styles.primaryBtn, isDownloading && { opacity: 0.5 }]}
                   disabled={isDownloading}
@@ -193,16 +297,49 @@ export default function ModelsManagerScreen() {
                     {t("models.downloadTierBtn", { size: formatBytesCompact(tier.totalBytes) })}
                   </Text>
                 </Pressable>
+              ) : summary.status === "partial" ? (
+                <>
+                  <Pressable
+                    style={[styles.primaryBtn, isDownloading && { opacity: 0.5 }]}
+                    disabled={isDownloading}
+                    onPress={() => void handleDownloadTier(tierId)}
+                  >
+                    <Text style={styles.btnText}>
+                      {t("models.completePartialBtn", {
+                        size: formatBytesCompact(summary.missingBytes),
+                      })}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.dangerBtn, isDownloading && { opacity: 0.5 }]}
+                    disabled={isDownloading}
+                    onPress={() => confirmDeleteTier(tierId)}
+                  >
+                    <Text style={styles.dangerText}>{t("models.removePartialBtn")}</Text>
+                  </Pressable>
+                </>
               ) : (
                 <>
-                  {!isActive && (
-                    <Pressable style={styles.primaryBtn} onPress={() => activateTier(tierId)}>
+                  {!summary.isActive && (
+                    <Pressable
+                      style={[styles.primaryBtn, isDownloading && { opacity: 0.5 }]}
+                      disabled={isDownloading}
+                      onPress={() => void handleActivateTier(tierId)}
+                    >
                       <Text style={styles.btnText}>{t("models.activateTierBtn")}</Text>
                     </Pressable>
                   )}
                   <Pressable
-                    style={styles.dangerBtn}
-                    onPress={() => void deleteModelTier(tierId)}
+                    style={[styles.secondaryBtn, isDownloading && { opacity: 0.5 }]}
+                    disabled={isDownloading}
+                    onPress={() => confirmReinstallTier(tierId)}
+                  >
+                    <Text style={styles.secText}>{t("models.reinstallTierBtn")}</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.dangerBtn, isDownloading && { opacity: 0.5 }]}
+                    disabled={isDownloading}
+                    onPress={() => confirmDeleteTier(tierId)}
                   >
                     <Text style={styles.dangerText}>{t("models.deleteTierBtn")}</Text>
                   </Pressable>
@@ -288,10 +425,13 @@ export default function ModelsManagerScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#050814" },
-  content: { padding: 16, gap: 14, paddingBottom: 36 },
-  title: { color: "#FFFFFF", fontSize: 22, fontWeight: "800" },
-  subtitle: { color: "#94A3B8", fontSize: 13, lineHeight: 18 },
+  container: { flex: 1, backgroundColor: "#0B1124" },
+  content: {
+    paddingHorizontal: 16,
+    paddingTop: Platform.OS === "ios" ? 18 : 16,
+    gap: 14,
+    paddingBottom: 36,
+  },
   card: {
     backgroundColor: "#090F22",
     borderColor: "#1E293B",
@@ -323,8 +463,31 @@ const styles = StyleSheet.create({
   warnSmall: { color: "#FDE68A", fontSize: 11, fontFamily: "monospace" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
   rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  badgeActive: { color: "#A5B4FC", fontSize: 11, fontWeight: "800" },
   badgeOk: { color: "#34D399", fontSize: 11, fontWeight: "700" },
-  badgeWarn: { color: "#FBBF24", fontSize: 11, fontWeight: "700" },
+  badgePartial: { color: "#F59E0B", fontSize: 11, fontWeight: "700" },
+  badgeWarn: { color: "#94A3B8", fontSize: 11, fontWeight: "700" },
+  sectionSubLabel: { color: "#94A3B8", fontSize: 11, fontWeight: "700", marginTop: 2 },
+  tierSwitchRow: { flexDirection: "row", gap: 8 },
+  tierPill: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#334155",
+    backgroundColor: "#050814",
+    alignItems: "center",
+  },
+  tierPillInstalled: {
+    borderColor: "#10B981",
+    backgroundColor: "#062B22",
+  },
+  tierPillActive: {
+    borderColor: "#818CF8",
+    backgroundColor: "#312E81",
+  },
+  tierPillText: { color: "#F8FAFC", fontSize: 12, fontWeight: "700" },
   primaryBtn: { backgroundColor: "#6366F1", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10 },
   secondaryBtn: {
     backgroundColor: "#0F172A",

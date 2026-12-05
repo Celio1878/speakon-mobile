@@ -6,6 +6,7 @@ import { OnDeviceTtsService } from "@/engine/ttsService";
 import { OnDeviceTurnOrchestrator } from "@/engine/turnOrchestrator";
 import { i18n } from "@/i18n";
 import { MODEL_ARTIFACTS, recommendTierForMemory } from "@/models/catalog";
+import { pickSingleFileSafely } from "@/models/filePicker";
 import { INITIAL_DOWNLOAD_STATE, ModelManager } from "@/models/modelManager";
 import {
   downloadAndInstallPublicMandarinPack,
@@ -41,6 +42,8 @@ interface AppContextValue {
   updateSettings: (patch: Partial<UserSettings>) => UserSettings;
   sessions: SessionSummary[];
   refreshSessions: () => void;
+  activeSessionId: string;
+  setActiveSessionId: (sessionId: string) => void;
   analytics: LocalAnalyticsSnapshot;
   refreshAnalytics: () => void;
   installedModels: InstalledModelState[];
@@ -49,13 +52,14 @@ interface AppContextValue {
   hasActiveStt: boolean;
   downloadProgress: DownloadProgressState;
   downloadTier: (tier: ModelTierId) => Promise<void>;
+  reinstallTier: (tier: ModelTierId) => Promise<void>;
   pauseDownload: () => Promise<void>;
   resumeDownload: () => Promise<void>;
   cancelDownload: () => void;
   importLocalModel: () => Promise<InstalledModelState | null>;
   scanPreloadedModels: () => Promise<number>;
   deleteModelTier: (tier: ModelTierId) => Promise<void>;
-  activateTier: (tier: ModelTierId) => void;
+  activateTier: (tier: ModelTierId) => Promise<void>;
   setMemoryMode: (mode: RuntimeMemoryMode) => void;
   packInfo: MandarinPackManifestInfo | null;
   refreshMandarinState: () => void;
@@ -96,6 +100,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<LocalProfile>(() => db.getProfile());
   const [settings, setSettings] = useState<UserSettings>(() => db.getSettings());
   const [sessions, setSessions] = useState<SessionSummary[]>(() => db.listSessions());
+  const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [analytics, setAnalytics] = useState<LocalAnalyticsSnapshot>(() => db.computeAnalyticsSnapshot());
   const [installedModels, setInstalledModels] = useState<InstalledModelState[]>(() => modelManager.listInstalled());
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressState>(INITIAL_DOWNLOAD_STATE);
@@ -194,6 +199,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [modelManager, refreshModels],
   );
 
+  const reinstallTier = useCallback(
+    async (tier: ModelTierId) => {
+      try {
+        await modelManager.reinstallTier(tier, (state) => {
+          setDownloadProgress(state);
+        });
+      } catch (err) {
+        setDownloadProgress({
+          ...INITIAL_DOWNLOAD_STATE,
+          phase: "error",
+          errorMessage: err instanceof Error ? err.message : "Reinstall failed",
+        });
+        throw err;
+      } finally {
+        refreshModels();
+      }
+    },
+    [modelManager, refreshModels],
+  );
+
   const pauseDownload = useCallback(async () => {
     await modelManager.pauseDownload((state) => {
       setDownloadProgress((prev) => ({
@@ -226,29 +251,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteModelTier = useCallback(
     async (tier: ModelTierId) => {
-      const targets = modelManager
-        .listInstalled()
-        .filter((m) => m.tier === tier && m.kind !== "vad");
-      for (const m of targets) {
-        await modelManager.deleteModel(m.id);
-      }
+      await modelManager.deleteTier(tier);
       refreshModels();
     },
     [modelManager, refreshModels],
   );
 
   const activateTier = useCallback(
-    (tier: ModelTierId) => {
-      const installed = modelManager.listInstalled();
-      const llm = installed.find((m) => m.tier === tier && m.kind === "llm");
-      const stt = installed.find((m) => m.tier === tier && m.kind === "stt");
-      updateSettings({
-        active_tier: tier,
-        active_llm_id: llm?.id ?? settings.active_llm_id,
-        active_stt_id: stt?.id ?? settings.active_stt_id,
-      });
+    async (tier: ModelTierId) => {
+      await modelManager.activateTier(tier);
+      refreshModels();
     },
-    [modelManager, settings.active_llm_id, settings.active_stt_id, updateSettings],
+    [modelManager, refreshModels],
   );
 
   const setMemoryMode = useCallback(
@@ -297,9 +311,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [db]);
 
   const importBackup = useCallback(async () => {
-    const picked = await File.pickFileAsync({ multipleFiles: false });
-    if (picked.canceled || !picked.result) return null;
-    const raw = await picked.result.text();
+    const picked = await pickSingleFileSafely();
+    if (!picked) return null;
+    const raw = await picked.text();
     const summary = db.importBackupJson(raw);
     setProfile(db.getProfile());
     setSettings(db.getSettings());
@@ -337,6 +351,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateSettings,
       sessions,
       refreshSessions,
+      activeSessionId,
+      setActiveSessionId,
       analytics,
       refreshAnalytics,
       installedModels,
@@ -345,6 +361,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       hasActiveStt,
       downloadProgress,
       downloadTier,
+      reinstallTier,
       pauseDownload,
       resumeDownload,
       cancelDownload,
@@ -379,6 +396,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateSettings,
       sessions,
       refreshSessions,
+      activeSessionId,
+      setActiveSessionId,
       analytics,
       refreshAnalytics,
       installedModels,
@@ -387,6 +406,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       hasActiveStt,
       downloadProgress,
       downloadTier,
+      reinstallTier,
       pauseDownload,
       resumeDownload,
       cancelDownload,

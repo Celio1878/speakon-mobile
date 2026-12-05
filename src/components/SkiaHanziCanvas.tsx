@@ -25,13 +25,13 @@ export interface SkiaHanziCanvasProps {
 }
 
 function buildSkiaPath(poly: StrokePolyline, size: number) {
-  const path = Skia.Path.Make();
-  if (!poly.length) return path;
-  path.moveTo(poly[0][0] * size, poly[0][1] * size);
+  const builder = Skia.PathBuilder.Make();
+  if (!poly.length) return builder.detach();
+  builder.moveTo(poly[0][0] * size, poly[0][1] * size);
   for (let i = 1; i < poly.length; i += 1) {
-    path.lineTo(poly[i][0] * size, poly[i][1] * size);
+    builder.lineTo(poly[i][0] * size, poly[i][1] * size);
   }
-  return path;
+  return builder.detach();
 }
 
 /**
@@ -188,17 +188,18 @@ export function SkiaHanziCanvas({
   );
 
   const gridPath = useMemo(() => {
-    const p = Skia.Path.Make();
+    const builder = Skia.PathBuilder.Make();
     const mid = size / 2;
-    p.moveTo(mid, 0);
-    p.lineTo(mid, size);
-    p.moveTo(0, mid);
-    p.lineTo(size, mid);
-    p.moveTo(0, 0);
-    p.lineTo(size, size);
-    p.moveTo(size, 0);
-    p.lineTo(0, size);
-    return p;
+    builder
+      .moveTo(mid, 0)
+      .lineTo(mid, size)
+      .moveTo(0, mid)
+      .lineTo(size, mid)
+      .moveTo(0, 0)
+      .lineTo(size, size)
+      .moveTo(size, 0)
+      .lineTo(0, size);
+    return builder.detach();
   }, [size]);
 
   const guidePaths = useMemo(() => {

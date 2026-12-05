@@ -1,9 +1,13 @@
 import { Directory, DownloadTask, File, Paths } from "expo-file-system";
 import {
   MODEL_ARTIFACTS,
+  MODEL_TIERS,
+  SILERO_VAD_ARTIFACT_ID,
   findArtifactByFilenameOrSha,
   getArtifactsForTier,
+  pickFallbackTier,
 } from "@/models/catalog";
+import { pickSingleFileSafely } from "@/models/filePicker";
 import { computeFileSha256Streaming } from "@/models/streamingSha256";
 import type { LocalSpeakOnDb } from "@/storage/localDatabase";
 import type {
@@ -190,8 +194,19 @@ export class ModelManager {
       });
       this.activeTask = task;
 
-      const downloaded = await task.downloadAsync();
-      this.activeTask = null;
+      let downloaded: File | null = null;
+      try {
+        downloaded = await task.downloadAsync();
+      } finally {
+        if (this.activeTask === task) {
+          this.activeTask = null;
+        }
+        try {
+          task.release();
+        } catch {
+          // Safe cleanup on mock/older runtimes.
+        }
+      }
 
       if (!downloaded || this.cancelled) {
         if (partFile.exists) partFile.delete();
@@ -210,16 +225,19 @@ export class ModelManager {
         overallBytesTotal: totalBytes,
         errorMessage: null,
       });
+      // Yield one tick so "Verifying SHA-256..." paints cleanly before hashing starts.
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
       const actualHash = await computeFileSha256Streaming(downloaded);
       if (actualHash.toLowerCase() !== spec.sha256.toLowerCase()) {
-        downloaded.delete();
+        if (downloaded.exists) downloaded.delete();
         throw new Error(
           `SHA-256 verification failed for ${spec.filename}: expected ${spec.sha256}, got ${actualHash}`,
         );
       }
 
-      downloaded.move(destFile);
+      if (destFile.exists) destFile.delete();
+      await downloaded.move(destFile, { overwrite: true });
       this.persistSpec(spec, destFile, actualHash);
       completedBytes += spec.sizeBytes;
     }
@@ -253,13 +271,10 @@ export class ModelManager {
    * Import a local `.gguf` or `.bin` model file selected via system picker (for offline devices / emulators).
    */
   async importLocalModel(): Promise<InstalledModelState | null> {
-    const picked = await File.pickFileAsync({
-      multipleFiles: false,
-    });
-    if (picked.canceled || !picked.result) {
+    const sourceFile = await pickSingleFileSafely();
+    if (!sourceFile) {
       return null;
     }
-    const sourceFile = picked.result;
     const actualHash = await computeFileSha256Streaming(sourceFile);
     const matched = findArtifactByFilenameOrSha(sourceFile.name, actualHash);
     if (!matched) {
@@ -274,7 +289,7 @@ export class ModelManager {
     const dir = getModelsDirectory();
     const dest = new File(dir, matched.filename);
     if (dest.exists) dest.delete();
-    sourceFile.copy(dest);
+    await sourceFile.copy(dest, { overwrite: true });
 
     const record = this.persistSpec(matched, dest, actualHash);
     if (matched.kind === "llm") {
@@ -285,33 +300,134 @@ export class ModelManager {
     return record;
   }
 
+  async unloadLoadedModels(): Promise<void> {
+    await Promise.all([
+      this.onUnloadCallbacks.llm?.(),
+      this.onUnloadCallbacks.stt?.(),
+      this.onUnloadCallbacks.vad?.(),
+    ]);
+  }
+
+  async activateTier(tier: ModelTierId): Promise<void> {
+    const specs = getArtifactsForTier(tier);
+    const installedIds = new Set(this.listInstalled().map((m) => m.id));
+    const hasAll = specs.every((s) => installedIds.has(s.id));
+    if (!hasAll) {
+      throw new Error(`Cannot activate tier "${tier}" until all files are installed.`);
+    }
+    const current = this.db.getSettings();
+    const def = MODEL_TIERS[tier];
+    if (
+      current.active_tier !== tier ||
+      current.active_llm_id !== def.llmId ||
+      current.active_stt_id !== def.sttId
+    ) {
+      await this.unloadLoadedModels();
+      this.activateTierSettings(tier, specs);
+    }
+  }
+
   async deleteModel(id: string): Promise<void> {
     const installed = this.listInstalled().find((m) => m.id === id);
     if (!installed) return;
     await this.onUnloadCallbacks[installed.kind]?.();
-    try {
-      const f = new File(installed.fileUri);
-      if (f.exists) f.delete();
-    } catch {
-      // Ignore already-deleted file.
-    }
-    this.db.removeInstalledModel(id);
+    this.removeArtifactFileAndRow(installed.id, installed.fileUri, installed.filename);
+    this.reconcileActiveSettingsAfterDelete(id);
+  }
 
-    const remaining = this.listInstalled();
-    const settings = this.db.getSettings();
-    if (settings.active_llm_id === id) {
-      const nextLlm = remaining.find((m) => m.kind === "llm");
-      this.db.updateSettings({ active_llm_id: nextLlm?.id ?? null });
+  async deleteTier(tier: ModelTierId, includeSharedVadWhenUnused = true): Promise<void> {
+    const current = this.db.getSettings();
+    if (current.active_tier === tier) {
+      await this.unloadLoadedModels();
     }
-    if (settings.active_stt_id === id) {
-      const nextStt = remaining.find((m) => m.kind === "stt");
-      this.db.updateSettings({ active_stt_id: nextStt?.id ?? null });
+
+    const tierArtifacts = getArtifactsForTier(tier);
+    const nonVadTargets = tierArtifacts.filter((a) => a.kind !== "vad");
+    const installedById = new Map(this.listInstalled().map((m) => [m.id, m]));
+
+    for (const spec of nonVadTargets) {
+      const existing = installedById.get(spec.id);
+      this.removeArtifactFileAndRow(spec.id, existing?.fileUri, spec.filename);
     }
+
+    if (includeSharedVadWhenUnused) {
+      const remainingNonVad = this.listInstalled().filter((m) => m.kind !== "vad");
+      if (remainingNonVad.length === 0) {
+        const vadSpec = MODEL_ARTIFACTS[SILERO_VAD_ARTIFACT_ID];
+        const existingVad = installedById.get(SILERO_VAD_ARTIFACT_ID);
+        this.removeArtifactFileAndRow(
+          SILERO_VAD_ARTIFACT_ID,
+          existingVad?.fileUri,
+          vadSpec.filename,
+        );
+      }
+    }
+
+    const fallback = pickFallbackTier(this.listInstalled());
+    this.db.updateSettings({
+      active_tier: fallback?.tier ?? current.active_tier,
+      active_llm_id: fallback?.llmId ?? null,
+      active_stt_id: fallback?.sttId ?? null,
+    });
+  }
+
+  async reinstallTier(
+    tier: ModelTierId,
+    onProgress: (state: DownloadProgressState) => void,
+  ): Promise<InstalledModelState[]> {
+    await this.unloadLoadedModels();
+    await this.deleteTier(tier, false);
+    const vadSpec = MODEL_ARTIFACTS[SILERO_VAD_ARTIFACT_ID];
+    const installedVad = this.listInstalled().find((m) => m.id === SILERO_VAD_ARTIFACT_ID);
+    this.removeArtifactFileAndRow(
+      SILERO_VAD_ARTIFACT_ID,
+      installedVad?.fileUri,
+      vadSpec.filename,
+    );
+    return this.downloadTier(tier, onProgress);
   }
 
   async deleteAllModels(): Promise<void> {
+    await this.unloadLoadedModels();
     for (const model of this.listInstalled()) {
-      await this.deleteModel(model.id);
+      this.removeArtifactFileAndRow(model.id, model.fileUri, model.filename);
+    }
+    this.db.updateSettings({ active_llm_id: null, active_stt_id: null });
+  }
+
+  private removeArtifactFileAndRow(id: string, fileUri?: string, filename?: string): void {
+    const dir = getModelsDirectory();
+    if (fileUri) {
+      try {
+        const f = new File(fileUri);
+        if (f.exists) f.delete();
+      } catch {
+        // Ignore missing/already removed file URI.
+      }
+    }
+    if (filename) {
+      for (const candidate of [filename, `${filename}.part`]) {
+        try {
+          const f = new File(dir, candidate);
+          if (f.exists) f.delete();
+        } catch {
+          // Ignore missing file.
+        }
+      }
+    }
+    this.db.removeInstalledModel(id);
+  }
+
+  private reconcileActiveSettingsAfterDelete(removedId: string): void {
+    const remaining = this.listInstalled();
+    const settings = this.db.getSettings();
+    if (settings.active_llm_id === removedId || settings.active_stt_id === removedId) {
+      const fallback = pickFallbackTier(remaining);
+      this.db.updateSettings({
+        active_tier: fallback?.tier ?? settings.active_tier,
+        active_llm_id: fallback?.llmId ?? null,
+        active_stt_id: fallback?.sttId ?? null,
+      });
     }
   }
 

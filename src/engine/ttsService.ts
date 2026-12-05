@@ -1,15 +1,7 @@
 import * as Speech from "expo-speech";
+import { Platform } from "react-native";
+import { BCP47_MAP, resolveSpeechVoiceOption, splitTtsChunks } from "@/engine/ttsPure";
 import { SPEAKON_LANGUAGES, type SpeakOnLangCode } from "@/lib/languages";
-
-const BCP47_MAP: Record<SpeakOnLangCode, string> = {
-  en: "en-US",
-  es: "es-ES",
-  zh: "zh-CN",
-  pt: "pt-BR",
-  de: "de-DE",
-  it: "it-IT",
-  fr: "fr-FR",
-};
 
 export interface VoiceReadinessEntry {
   code: SpeakOnLangCode;
@@ -55,15 +47,21 @@ export class OnDeviceTtsService {
   }
 
   async checkVoiceReadiness(): Promise<VoiceReadinessEntry[]> {
-    const voices = await Speech.getAvailableVoicesAsync();
+    let voices: Speech.Voice[] = [];
+    try {
+      const result = await Speech.getAvailableVoicesAsync();
+      voices = Array.isArray(result) ? result : [];
+    } catch {
+      voices = [];
+    }
     const out: VoiceReadinessEntry[] = [];
     for (const meta of SPEAKON_LANGUAGES) {
       const targetTag = BCP47_MAP[meta.code];
       const prefix = meta.code.toLowerCase();
-      const matching = voices.filter((v) => v.language?.toLowerCase().startsWith(prefix));
+      const matching = voices.filter((v) => v?.language?.toLowerCase().startsWith(prefix));
       const exact =
-        matching.find((v) => v.language?.toLowerCase() === targetTag.toLowerCase()) ?? matching[0];
-      if (exact?.identifier) {
+        matching.find((v) => v?.language?.toLowerCase() === targetTag.toLowerCase()) ?? matching[0];
+      if (Platform.OS !== "android" && exact?.identifier) {
         this.voiceCache.set(meta.code, exact.identifier);
       }
       out.push({
@@ -78,16 +76,16 @@ export class OnDeviceTtsService {
   }
 
   speak(text: string, options?: { language?: SpeakOnLangCode; rate?: number; interrupt?: boolean }): void {
-    const clean = text.trim();
-    if (!clean) return;
+    const chunks = splitTtsChunks(text);
+    if (chunks.length === 0) return;
     if (options?.interrupt) {
       this.stop();
     }
-    this.queue.push({
-      text: clean,
-      language: options?.language ?? "en",
-      rate: Math.max(0.6, Math.min(1.5, options?.rate ?? 1.0)),
-    });
+    const language = options?.language ?? "en";
+    const rate = Math.max(0.6, Math.min(1.5, options?.rate ?? 1.0));
+    for (const chunk of chunks) {
+      this.queue.push({ text: chunk, language, rate });
+    }
     if (!this.speaking) {
       void this.drain();
     }
@@ -118,32 +116,40 @@ export class OnDeviceTtsService {
   }
 
   private async speakSingle(item: QueuedUtterance): Promise<void> {
-    if (!this.voiceCache.has(item.language)) {
-      try {
-        await this.checkVoiceReadiness();
-      } catch {
-        // Proceed with language tag fallback.
-      }
+    if (Platform.OS !== "android" && !this.voiceCache.has(item.language)) {
+      await this.checkVoiceReadiness();
     }
-    const voice = this.voiceCache.get(item.language);
+    const voice = resolveSpeechVoiceOption(Platform.OS, this.voiceCache.get(item.language));
     const bcp47 = BCP47_MAP[item.language];
 
     await new Promise<void>((resolve) => {
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
         if (settled) return;
         settled = true;
+        if (timer) clearTimeout(timer);
         resolve();
       };
-      Speech.speak(item.text, {
-        language: bcp47,
-        voice,
-        rate: item.rate,
-        pitch: 1.0,
-        onDone: done,
-        onStopped: done,
-        onError: done,
-      });
+      const fallbackMs = Math.max(8_000, Math.min(45_000, item.text.length * 180));
+      timer = setTimeout(done, fallbackMs);
+
+      try {
+        const speechOpts: Speech.SpeechOptions = {
+          language: bcp47,
+          rate: item.rate,
+          pitch: 1.0,
+          onDone: done,
+          onStopped: done,
+          onError: done,
+        };
+        if (voice) {
+          speechOpts.voice = voice;
+        }
+        Speech.speak(item.text, speechOpts);
+      } catch {
+        done();
+      }
     });
   }
 }

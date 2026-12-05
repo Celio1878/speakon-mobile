@@ -1,4 +1,24 @@
-import type { ModelArtifactSpec, ModelTierId, RuntimeMemoryMode } from "@/types/domain";
+import type {
+  InstalledModelState,
+  ModelArtifactSpec,
+  ModelTierId,
+  RuntimeMemoryMode,
+  UserSettings,
+} from "@/types/domain";
+
+export const TIER_ORDER: readonly ModelTierId[] = ["lite", "balanced", "pro"];
+
+export type TierInstallStatus = "active" | "installed" | "partial" | "missing";
+
+export interface TierInstallSummary {
+  tier: ModelTierId;
+  status: TierInstallStatus;
+  installedCount: number;
+  totalCount: number;
+  installedBytes: number;
+  missingBytes: number;
+  isActive: boolean;
+}
 
 export interface ModelTierDefinition {
   id: ModelTierId;
@@ -199,4 +219,78 @@ export function formatBytesCompact(bytes: number): string {
     return `${Math.round(bytes / 1024)} KB`;
   }
   return `${bytes} B`;
+}
+
+/**
+ * Computes install status (`active`, `installed`, `partial`, `missing`) and byte totals for a tier.
+ */
+export function getTierInstallSummary(
+  tier: ModelTierId,
+  installedModels: readonly InstalledModelState[],
+  settings: Pick<UserSettings, "active_tier" | "active_llm_id" | "active_stt_id">,
+): TierInstallSummary {
+  const artifacts = getArtifactsForTier(tier);
+  const byId = new Map(installedModels.map((m) => [m.id, m]));
+
+  let installedCount = 0;
+  let installedBytes = 0;
+  let missingBytes = 0;
+  for (const art of artifacts) {
+    const rec = byId.get(art.id);
+    if (rec) {
+      installedCount += 1;
+      installedBytes += rec.sizeBytes || art.sizeBytes;
+    } else {
+      missingBytes += art.sizeBytes;
+    }
+  }
+
+  const allInstalled = installedCount === artifacts.length;
+  const def = MODEL_TIERS[tier];
+  const isActive =
+    allInstalled &&
+    settings.active_tier === tier &&
+    (!settings.active_llm_id || settings.active_llm_id === def.llmId);
+
+  let status: TierInstallStatus = "missing";
+  if (isActive) {
+    status = "active";
+  } else if (allInstalled) {
+    status = "installed";
+  } else if (installedCount > 0) {
+    status = "partial";
+  }
+
+  return {
+    tier,
+    status,
+    installedCount,
+    totalCount: artifacts.length,
+    installedBytes,
+    missingBytes,
+    isActive,
+  };
+}
+
+/**
+ * Picks the best remaining installed tier when the currently active model or tier is removed.
+ */
+export function pickFallbackTier(
+  remainingModels: readonly InstalledModelState[],
+): { tier: ModelTierId; llmId: string | null; sttId: string | null } | null {
+  const byId = new Map(remainingModels.map((m) => [m.id, m]));
+  for (const tier of TIER_ORDER) {
+    const def = MODEL_TIERS[tier];
+    if (byId.has(def.llmId) && byId.has(def.sttId)) {
+      return { tier, llmId: def.llmId, sttId: def.sttId };
+    }
+  }
+  const anyLlm = remainingModels.find((m) => m.kind === "llm") ?? null;
+  const anyStt = remainingModels.find((m) => m.kind === "stt") ?? null;
+  if (!anyLlm && !anyStt) return null;
+  return {
+    tier: anyLlm?.tier ?? anyStt?.tier ?? "lite",
+    llmId: anyLlm?.id ?? null,
+    sttId: anyStt?.id ?? null,
+  };
 }

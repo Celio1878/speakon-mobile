@@ -1,6 +1,14 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
+import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
+import type { ColorValue } from "react-native";
+
+const renderTabIcon =
+  (name: ComponentProps<typeof Ionicons>["name"]) =>
+  ({ color, size }: { focused: boolean; color: ColorValue; size: number }) => (
+    <Ionicons name={name} color={typeof color === "string" ? color : "#818CF8"} size={size} />
+  );
 
 export default function TabsLayout() {
   const { t } = useTranslation();
@@ -22,35 +30,35 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: t("tabs.talk"),
-          tabBarIcon: ({ color, size }) => <Ionicons name="mic" color={color} size={size} />,
+          tabBarIcon: renderTabIcon("mic"),
         }}
       />
       <Tabs.Screen
         name="studio"
         options={{
           title: t("tabs.studio"),
-          tabBarIcon: ({ color, size }) => <Ionicons name="book" color={color} size={size} />,
+          tabBarIcon: renderTabIcon("book"),
         }}
       />
       <Tabs.Screen
         name="history"
         options={{
           title: t("tabs.history"),
-          tabBarIcon: ({ color, size }) => <Ionicons name="time" color={color} size={size} />,
+          tabBarIcon: renderTabIcon("time"),
         }}
       />
       <Tabs.Screen
         name="stats"
         options={{
           title: t("tabs.stats"),
-          tabBarIcon: ({ color, size }) => <Ionicons name="bar-chart" color={color} size={size} />,
+          tabBarIcon: renderTabIcon("bar-chart"),
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: t("tabs.settings"),
-          tabBarIcon: ({ color, size }) => <Ionicons name="settings" color={color} size={size} />,
+          tabBarIcon: renderTabIcon("settings"),
         }}
       />
     </Tabs>

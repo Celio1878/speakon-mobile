@@ -6,7 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,14 +14,7 @@ import {
   View,
 } from "react-native";
 import { useApp } from "@/context/AppContext";
-import {
-  CEFR_LEVELS,
-  type CefrLevel,
-  type PinyinDisplayMode,
-  type SpeakOnLangCode,
-  TIER1_LANGUAGES,
-  TIER2_LANGUAGES,
-} from "@/lib/languages";
+import { type PinyinDisplayMode } from "@/lib/languages";
 import { TONE_HEX_COLORS, parsePinyinSyllables } from "@/lib/pinyin";
 import type { MessageTurn } from "@/types/domain";
 
@@ -37,28 +29,20 @@ export default function TalkWorkspaceScreen() {
     installedModels,
     orchestrator,
     tts,
-    appLanguage,
     useEarpiece,
     setUseEarpiece,
+    activeSessionId,
+    setActiveSessionId,
     refreshSessions,
     refreshAnalytics,
   } = useApp();
 
-  const [sessionId, setSessionId] = useState<string>(params.session ?? "");
+  const [sessionId, setSessionId] = useState<string>(params.session || activeSessionId || "");
   const [turns, setTurns] = useState<MessageTurn[]>([]);
   const [textDraft, setTextDraft] = useState("");
   const [practiceBanner, setPracticeBanner] = useState("");
   const [pinyinMode, setPinyinMode] = useState<PinyinDisplayMode>("full");
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
-  const [inspectTurn, setInspectTurn] = useState<MessageTurn | null>(null);
-
-  // New session modal state
-  const [setupOpen, setSetupOpen] = useState(false);
-  const [showTier2, setShowTier2] = useState(false);
-  const [targetLang, setTargetLang] = useState<SpeakOnLangCode>(settings.target_lang ?? "en");
-  const [cefr, setCefr] = useState<CefrLevel>("A2");
-  const [topic, setTopic] = useState("daily life");
-  const [selectedRoleplayId, setSelectedRoleplayId] = useState("");
 
   // Audio & inference state
   const [isPttRecording, setIsPttRecording] = useState(false);
@@ -69,15 +53,6 @@ export default function TalkWorkspaceScreen() {
 
   const studioRecorder = useStudioRecorder();
   const userPlayerRef = useRef<AudioPlayer | null>(null);
-
-  const activeLlmLabel = useMemo(() => {
-    const llm =
-      installedModels.find((m) => m.id === settings.active_llm_id) ??
-      installedModels.find((m) => m.kind === "llm");
-    return llm?.filename ?? null;
-  }, [installedModels, settings.active_llm_id]);
-
-  const roleplays = useMemo(() => db.listRoleplays(targetLang), [db, targetLang]);
 
   const activeSession = useMemo(
     () => (sessionId ? db.getSession(sessionId) : null),
@@ -92,14 +67,23 @@ export default function TalkWorkspaceScreen() {
   useEffect(() => {
     if (params.session) {
       setSessionId(params.session);
+      setActiveSessionId(params.session);
     }
-  }, [params.session]);
+  }, [params.session, setActiveSessionId]);
+
+  useEffect(() => {
+    if (activeSessionId && activeSessionId !== sessionId) {
+      orchestrator.vad.stop();
+      setIsHandsFree(false);
+      setLiveStatus("");
+      setSessionId(activeSessionId);
+    }
+  }, [activeSessionId, orchestrator, sessionId]);
 
   useEffect(() => {
     if (params.practice) {
       setTextDraft(params.practice);
       setPracticeBanner(params.practice);
-      setTargetLang("zh");
     }
   }, [params.practice]);
 
@@ -128,26 +112,6 @@ export default function TalkWorkspaceScreen() {
       userPlayerRef.current?.remove();
     };
   }, [orchestrator, tts]);
-
-  const handleCreateSession = () => {
-    const preset = roleplays.find((r) => r.id === selectedRoleplayId);
-    const created = db.createSession({
-      target_language: targetLang,
-      native_language: settings.native_lang ?? (appLanguage === "pt" ? "pt-BR" : "en"),
-      cefr_level: preset?.cefr_level ?? cefr,
-      topic: preset?.topic ?? (topic.trim() || "daily life"),
-      roleplay_preset_id: preset?.id ?? null,
-      model_name: activeLlmLabel,
-      title: preset?.title ?? null,
-    });
-    orchestrator.vad.stop();
-    setIsHandsFree(false);
-    setLiveStatus("");
-    refreshSessions();
-    setSessionId(created.id);
-    setTurns([]);
-    setSetupOpen(false);
-  };
 
   const runTurn = useCallback(
     async (payload: { audioUri?: string; durationHintSec?: number; text?: string }) => {
@@ -276,10 +240,12 @@ export default function TalkWorkspaceScreen() {
     setLiveStatus(t("talk.vadListening"));
   };
 
+  const currentTargetLang =
+    activeSession?.target_language ?? (params.practice ? "zh" : settings.target_lang ?? "en");
+
   const handleReplayTurn = (turn: MessageTurn) => {
-    const lang = activeSession?.target_language ?? targetLang;
     tts.speak(turn.assistant_reply, {
-      language: lang,
+      language: currentTargetLang,
       rate: settings.tts_speed,
       interrupt: true,
     });
@@ -297,10 +263,7 @@ export default function TalkWorkspaceScreen() {
     }
   };
 
-  const isMandarinSession = useMemo(
-    () => (activeSession?.target_language ?? targetLang) === "zh",
-    [activeSession, targetLang],
-  );
+  const isMandarinSession = useMemo(() => currentTargetLang === "zh", [currentTargetLang]);
 
   return (
     <View style={styles.container}>
@@ -311,7 +274,9 @@ export default function TalkWorkspaceScreen() {
           onPress={() => router.push("/models")}
         >
           <Text style={styles.pillText}>
-            {hasActiveLlm ? t("common.readyBadge") : t("common.setupNeededBadge")}
+            {hasActiveLlm
+              ? t("common.readyTierBadge", { tier: settings.active_tier.toUpperCase() })
+              : t("common.setupNeededBadge")}
           </Text>
         </Pressable>
 
@@ -321,7 +286,7 @@ export default function TalkWorkspaceScreen() {
               {useEarpiece ? t("talk.earpieceMode") : t("talk.speakerMode")}
             </Text>
           </Pressable>
-          <Pressable style={styles.newBtn} onPress={() => setSetupOpen(true)}>
+          <Pressable style={styles.newBtn} onPress={() => router.push("/modals/session-setup")}>
             <Text style={styles.newBtnText}>{t("talk.newSessionBtn")}</Text>
           </Pressable>
         </View>
@@ -424,7 +389,15 @@ export default function TalkWorkspaceScreen() {
                         <Text style={styles.actionChipText}>{t("talk.translationBtn")}</Text>
                       </Pressable>
                     ) : null}
-                    <Pressable style={styles.actionChip} onPress={() => setInspectTurn(turn)}>
+                    <Pressable
+                      style={styles.actionChip}
+                      onPress={() =>
+                        router.push({
+                          pathname: "/modals/turn-feedback",
+                          params: { sessionId, turnId: turn.id },
+                        })
+                      }
+                    >
                       <Text style={styles.actionChipText}>{t("talk.inspectSheetBtn")}</Text>
                     </Pressable>
                     {cjkMatch ? (
@@ -506,179 +479,6 @@ export default function TalkWorkspaceScreen() {
           </View>
         </View>
       ) : null}
-
-      {/* Corrections & Pronunciation Bottom Sheet Modal */}
-      <Modal
-        visible={Boolean(inspectTurn)}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setInspectTurn(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.sheetCard}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>{t("talk.correctionsHeading")}</Text>
-              <Pressable onPress={() => setInspectTurn(null)}>
-                <Text style={styles.closeLink}>{t("common.close")}</Text>
-              </Pressable>
-            </View>
-            <ScrollView contentContainerStyle={{ gap: 10 }}>
-              {inspectTurn?.corrections.length ? (
-                inspectTurn.corrections.map((c, idx) => (
-                  <View key={`${c.original}-${idx}`} style={styles.corrBox}>
-                    <Text style={styles.corrOriginal}>{c.original}</Text>
-                    <Text style={styles.corrCorrected}>{c.corrected}</Text>
-                    <Text style={styles.corrExpl}>{c.explanation}</Text>
-                  </View>
-                ))
-              ) : (
-                <Text style={styles.mutedText}>{t("talk.noCorrections")}</Text>
-              )}
-
-              {inspectTurn?.pronunciation && (
-                <View style={styles.pronBox}>
-                  <Text style={styles.sheetTitle}>{t("talk.pronunciationHeading")}</Text>
-                  <Text style={styles.pronMean}>
-                    {t("talk.pronunciationMean", {
-                      score: Math.round(inspectTurn.pronunciation.overall_score),
-                    })}
-                  </Text>
-                  <View style={styles.wordWrap}>
-                    {(inspectTurn.pronunciation.words ?? []).map((w, i) => (
-                      <View
-                        key={`${w.text}-${i}`}
-                        style={[styles.wordChip, w.flagged && styles.wordChipFlagged]}
-                      >
-                        <Text style={styles.wordChipText}>
-                          {`${w.text} (${Math.round(w.probability * 100)}%)`}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* New Session Picker Modal */}
-      <Modal visible={setupOpen} animationType="slide" transparent onRequestClose={() => setSetupOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.sheetCard}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>{t("talk.newSessionBtn")}</Text>
-              <Pressable onPress={() => setSetupOpen(false)}>
-                <Text style={styles.closeLink}>{t("common.close")}</Text>
-              </Pressable>
-            </View>
-            <ScrollView contentContainerStyle={{ gap: 12 }}>
-              <Text style={styles.label}>{t("talk.tier1Label")}</Text>
-              <View style={styles.chipWrap}>
-                {TIER1_LANGUAGES.map((l) => (
-                  <Pressable
-                    key={l.code}
-                    style={[styles.choiceChip, targetLang === l.code && styles.choiceChipActive]}
-                    onPress={() => {
-                      setTargetLang(l.code);
-                      setSelectedRoleplayId("");
-                    }}
-                  >
-                    <Text style={styles.choiceChipText}>
-                      {appLanguage === "pt" ? l.labelPt : l.labelEn}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-
-              <Pressable onPress={() => setShowTier2((prev) => !prev)}>
-                <Text style={styles.toggleLink}>
-                  {showTier2 ? t("talk.hideTier2") : t("talk.allLangsToggle")}
-                </Text>
-              </Pressable>
-
-              {showTier2 && (
-                <View style={styles.chipWrap}>
-                  {TIER2_LANGUAGES.map((l) => (
-                    <Pressable
-                      key={l.code}
-                      style={[styles.choiceChip, targetLang === l.code && styles.choiceChipActive]}
-                      onPress={() => {
-                        setTargetLang(l.code);
-                        setSelectedRoleplayId("");
-                      }}
-                    >
-                      <Text style={styles.choiceChipText}>
-                        {appLanguage === "pt" ? l.labelPt : l.labelEn}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              )}
-
-              <Text style={styles.label}>{t("talk.cefrLabel")}</Text>
-              <View style={styles.chipWrap}>
-                {CEFR_LEVELS.map((lvl) => (
-                  <Pressable
-                    key={lvl}
-                    style={[styles.choiceChip, cefr === lvl && styles.choiceChipActive]}
-                    onPress={() => setCefr(lvl)}
-                  >
-                    <Text style={styles.choiceChipText}>{lvl}</Text>
-                  </Pressable>
-                ))}
-              </View>
-
-              {activeLlmLabel && (
-                <View style={{ gap: 4 }}>
-                  <Text style={styles.label}>{t("talk.modelLabel")}</Text>
-                  <Text style={styles.mutedText}>{activeLlmLabel}</Text>
-                </View>
-              )}
-
-              {roleplays.length > 0 && (
-                <>
-                  <Text style={styles.label}>{t("talk.roleplayLabel")}</Text>
-                  <View style={styles.chipWrap}>
-                    <Pressable
-                      style={[styles.choiceChip, selectedRoleplayId === "" && styles.choiceChipActive]}
-                      onPress={() => setSelectedRoleplayId("")}
-                    >
-                      <Text style={styles.choiceChipText}>{t("talk.freeTopic")}</Text>
-                    </Pressable>
-                    {roleplays.map((rp) => (
-                      <Pressable
-                        key={rp.id}
-                        style={[
-                          styles.choiceChip,
-                          selectedRoleplayId === rp.id && styles.choiceChipActive,
-                        ]}
-                        onPress={() => setSelectedRoleplayId(rp.id)}
-                      >
-                        <Text style={styles.choiceChipText}>{`${rp.cefr_level} · ${rp.title}`}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                </>
-              )}
-
-              {!selectedRoleplayId && (
-                <TextInput
-                  style={styles.textInput}
-                  value={topic}
-                  onChangeText={setTopic}
-                  placeholder={t("talk.topicPlaceholder")}
-                  placeholderTextColor="#64748B"
-                />
-              )}
-
-              <Pressable style={styles.pttBtn} disabled={busy} onPress={handleCreateSession}>
-                <Text style={styles.btnTextWhite}>{t("talk.startSessionBtn")}</Text>
-              </Pressable>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
@@ -797,42 +597,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   sendBtn: { backgroundColor: "#1E293B", paddingHorizontal: 14, borderRadius: 10, justifyContent: "center" },
-  modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "flex-end" },
-  sheetCard: {
-    maxHeight: "82%",
-    backgroundColor: "#090F22",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 18,
-    gap: 12,
-  },
-  sheetHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  sheetTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
   closeLink: { color: "#818CF8", fontSize: 13, fontWeight: "700" },
-  corrBox: { backgroundColor: "#1E1B10", borderColor: "#78350F", borderWidth: 1, borderRadius: 12, padding: 10, gap: 4 },
-  corrOriginal: { color: "#FDA4AF", fontSize: 13, textDecorationLine: "line-through" },
-  corrCorrected: { color: "#6EE7B7", fontSize: 13, fontWeight: "700" },
-  corrExpl: { color: "#E2E8F0", fontSize: 12 },
-  mutedText: { color: "#94A3B8", fontSize: 13 },
-  pronBox: { gap: 8, paddingTop: 6 },
-  pronMean: { color: "#34D399", fontSize: 13, fontWeight: "700" },
-  wordWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  wordChip: { backgroundColor: "#0F172A", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
-  wordChipFlagged: { backgroundColor: "#451A03", borderColor: "#F59E0B", borderWidth: 1 },
-  wordChipText: { color: "#E2E8F0", fontSize: 12 },
-  label: { color: "#94A3B8", fontSize: 12, fontWeight: "700" },
-  toggleLink: { color: "#818CF8", fontSize: 12, fontWeight: "600" },
-  chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  choiceChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: "#050814",
-    borderColor: "#334155",
-    borderWidth: 1,
-  },
-  choiceChipActive: { borderColor: "#818CF8", backgroundColor: "#312E81" },
-  choiceChipText: { color: "#F8FAFC", fontSize: 12, fontWeight: "600" },
   practiceBannerRow: {
     flexDirection: "row",
     alignItems: "center",
