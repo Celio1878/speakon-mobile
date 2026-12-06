@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveSpeechVoiceOption, splitTtsChunks } from "@/engine/ttsPure";
+import { extractReadySentences, resolveSpeechVoiceOption, splitTtsChunks } from "@/engine/ttsPure";
 
 const MOBILE_ROOT = path.resolve(import.meta.dir, "../..");
 
@@ -27,6 +27,20 @@ describe("OnDeviceTtsService Android & Guard Helpers", () => {
       expect(c.length).toBeLessThanOrEqual(350);
     }
     expect(chunks.join(" ").replace(/\s+/g, " ").trim()).toBe(bigText.trim());
+  });
+
+  it("extracts completed spoken sentences while preserving abbreviations and flushing tails", () => {
+    const first = extractReadySentences("Hello there! How is Dr. Smith doing today? I hope", false);
+    expect(first.sentences).toEqual(["Hello there!", "How is Dr. Smith doing today?"]);
+    expect(first.remainder).toBe("I hope");
+
+    const zh = extractReadySentences("你好！请问今天想喝点什么？我推荐", false);
+    expect(zh.sentences).toEqual(["你好！", "请问今天想喝点什么？"]);
+    expect(zh.remainder).toBe("我推荐");
+
+    const flushed = extractReadySentences("Final clause without period", true);
+    expect(flushed.sentences).toEqual(["Final clause without period"]);
+    expect(flushed.remainder).toBe("");
   });
 
   it("uses native Expo Router formSheet screens instead of legacy React Native Modal components", () => {

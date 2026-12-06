@@ -1,4 +1,5 @@
 import { buildSeedRoleplays } from "@/data/roleplaySeeds";
+import { sanitizeAssistantText } from "@/engine/speechGuards";
 import type { CefrLevel, SpeakOnLangCode } from "@/lib/languages";
 import type { SqliteDriver } from "@/storage/sqliteTypes";
 import type {
@@ -84,6 +85,7 @@ CREATE TABLE IF NOT EXISTS turns (
   hanzi TEXT,
   user_audio_uri TEXT,
   corrections_json TEXT NOT NULL DEFAULT '[]',
+  corrections_checked INTEGER NOT NULL DEFAULT 0,
   pronunciation_json TEXT,
   suggested_followups_json TEXT NOT NULL DEFAULT '[]',
   latency_json TEXT NOT NULL DEFAULT '{}',
@@ -139,8 +141,16 @@ export class LocalSpeakOnDb {
   constructor(driver: SqliteDriver) {
     this.db = driver;
     this.db.execSync(LOCAL_DB_SCHEMA_SQL);
+    this.ensureMigrations();
     this.ensureDefaults();
     this.seedRoleplays();
+  }
+
+  private ensureMigrations(): void {
+    const cols = this.db.getAllSync<{ name: string }>("PRAGMA table_info(turns)");
+    if (!cols.some((c) => c.name === "corrections_checked")) {
+      this.db.execSync("ALTER TABLE turns ADD COLUMN corrections_checked INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   private ensureDefaults(): void {
@@ -384,6 +394,7 @@ export class LocalSpeakOnDb {
     hanzi?: string | null;
     user_audio_uri?: string | null;
     corrections?: GrammarCorrection[];
+    corrections_checked?: boolean;
     pronunciation?: PronunciationResult | null;
     suggested_followups?: string[];
     latency_ms?: TurnLatencyMs;
@@ -395,17 +406,21 @@ export class LocalSpeakOnDb {
       [params.session_id],
     );
     const createdAt = params.created_at ?? new Date().toISOString();
+    const corrections = params.corrections ?? [];
+    const correctionsChecked = params.corrections_checked ?? corrections.length > 0;
+    const cleanReply = sanitizeAssistantText(params.assistant_reply) || params.assistant_reply;
     const turn: MessageTurn = {
       id: params.id ?? generateId(),
       session_id: params.session_id,
       turn_index: countRow?.cnt ?? 0,
       user_text: params.user_text,
-      assistant_reply: params.assistant_reply,
+      assistant_reply: cleanReply,
       translation: params.translation,
       pinyin: params.pinyin ?? null,
       hanzi: params.hanzi ?? null,
       user_audio_uri: params.user_audio_uri ?? null,
-      corrections: params.corrections ?? [],
+      corrections,
+      corrections_checked: correctionsChecked,
       pronunciation: params.pronunciation ?? null,
       suggested_followups: params.suggested_followups ?? [],
       latency_ms: params.latency_ms ?? {},
@@ -415,8 +430,8 @@ export class LocalSpeakOnDb {
 
     this.db.runSync(
       `INSERT INTO turns
-       (id, session_id, turn_index, user_text, assistant_reply, translation, pinyin, hanzi, user_audio_uri, corrections_json, pronunciation_json, suggested_followups_json, latency_json, duration_sec, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, session_id, turn_index, user_text, assistant_reply, translation, pinyin, hanzi, user_audio_uri, corrections_json, corrections_checked, pronunciation_json, suggested_followups_json, latency_json, duration_sec, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         turn.id,
         turn.session_id,
@@ -428,6 +443,7 @@ export class LocalSpeakOnDb {
         turn.hanzi,
         turn.user_audio_uri,
         JSON.stringify(turn.corrections),
+        correctionsChecked ? 1 : 0,
         turn.pronunciation ? JSON.stringify(turn.pronunciation) : null,
         JSON.stringify(turn.suggested_followups),
         JSON.stringify(turn.latency_ms),
@@ -437,6 +453,94 @@ export class LocalSpeakOnDb {
     );
     this.db.runSync("UPDATE sessions SET updated_at = ? WHERE id = ?", [createdAt, params.session_id]);
     return turn;
+  }
+
+  private hydrateTurnRow(r: {
+    id: string;
+    session_id: string;
+    turn_index: number;
+    user_text: string;
+    assistant_reply: string;
+    translation: string;
+    pinyin: string | null;
+    hanzi: string | null;
+    user_audio_uri: string | null;
+    corrections_json: string;
+    corrections_checked?: number;
+    pronunciation_json: string | null;
+    suggested_followups_json: string;
+    latency_json: string;
+    duration_sec: number;
+    created_at: string;
+  }): MessageTurn {
+    const corrections = JSON.parse(r.corrections_json || "[]") as GrammarCorrection[];
+    const cleanedReply = sanitizeAssistantText(r.assistant_reply) || r.assistant_reply;
+    return {
+      id: r.id,
+      session_id: r.session_id,
+      turn_index: r.turn_index,
+      user_text: r.user_text,
+      assistant_reply: cleanedReply,
+      translation: r.translation,
+      pinyin: r.pinyin,
+      hanzi: r.hanzi,
+      user_audio_uri: r.user_audio_uri,
+      corrections,
+      corrections_checked: Boolean(r.corrections_checked) || corrections.length > 0,
+      pronunciation: r.pronunciation_json ? (JSON.parse(r.pronunciation_json) as PronunciationResult) : null,
+      suggested_followups: JSON.parse(r.suggested_followups_json || "[]") as string[],
+      latency_ms: JSON.parse(r.latency_json || "{}") as TurnLatencyMs,
+      duration_sec: r.duration_sec ?? 0,
+      created_at: r.created_at,
+    };
+  }
+
+  getTurn(turnId: string): MessageTurn | null {
+    const row = this.db.getFirstSync<{
+      id: string;
+      session_id: string;
+      turn_index: number;
+      user_text: string;
+      assistant_reply: string;
+      translation: string;
+      pinyin: string | null;
+      hanzi: string | null;
+      user_audio_uri: string | null;
+      corrections_json: string;
+      corrections_checked?: number;
+      pronunciation_json: string | null;
+      suggested_followups_json: string;
+      latency_json: string;
+      duration_sec: number;
+      created_at: string;
+    }>("SELECT * FROM turns WHERE id = ?", [turnId]);
+    return row ? this.hydrateTurnRow(row) : null;
+  }
+
+  updateTurnCoaching(
+    turnId: string,
+    patch: {
+      translation?: string;
+      corrections?: GrammarCorrection[];
+      corrections_checked?: boolean;
+    },
+  ): MessageTurn | null {
+    const existing = this.getTurn(turnId);
+    if (!existing) return null;
+    const nextTranslation = patch.translation !== undefined ? patch.translation : existing.translation;
+    const nextCorrections = patch.corrections !== undefined ? patch.corrections : existing.corrections;
+    const nextChecked =
+      patch.corrections_checked !== undefined
+        ? patch.corrections_checked
+        : Boolean(existing.corrections_checked);
+
+    this.db.runSync(
+      `UPDATE turns
+       SET translation = ?, corrections_json = ?, corrections_checked = ?
+       WHERE id = ?`,
+      [nextTranslation, JSON.stringify(nextCorrections), nextChecked ? 1 : 0, turnId],
+    );
+    return this.getTurn(turnId);
   }
 
   listTurns(sessionId: string): MessageTurn[] {
@@ -451,6 +555,7 @@ export class LocalSpeakOnDb {
       hanzi: string | null;
       user_audio_uri: string | null;
       corrections_json: string;
+      corrections_checked?: number;
       pronunciation_json: string | null;
       suggested_followups_json: string;
       latency_json: string;
@@ -458,23 +563,7 @@ export class LocalSpeakOnDb {
       created_at: string;
     }>("SELECT * FROM turns WHERE session_id = ? ORDER BY turn_index ASC, created_at ASC", [sessionId]);
 
-    return rows.map((r) => ({
-      id: r.id,
-      session_id: r.session_id,
-      turn_index: r.turn_index,
-      user_text: r.user_text,
-      assistant_reply: r.assistant_reply,
-      translation: r.translation,
-      pinyin: r.pinyin,
-      hanzi: r.hanzi,
-      user_audio_uri: r.user_audio_uri,
-      corrections: JSON.parse(r.corrections_json || "[]") as GrammarCorrection[],
-      pronunciation: r.pronunciation_json ? (JSON.parse(r.pronunciation_json) as PronunciationResult) : null,
-      suggested_followups: JSON.parse(r.suggested_followups_json || "[]") as string[],
-      latency_ms: JSON.parse(r.latency_json || "{}") as TurnLatencyMs,
-      duration_sec: r.duration_sec ?? 0,
-      created_at: r.created_at,
-    }));
+    return rows.map((r) => this.hydrateTurnRow(r));
   }
 
   upsertInstalledModel(model: InstalledModelState): void {
@@ -543,7 +632,9 @@ export class LocalSpeakOnDb {
   }
 
   computeStreak(now = new Date()): StreakStats {
-    const turnDates = this.db.getAllSync<{ created_at: string }>("SELECT created_at FROM turns");
+    const turnDates = this.db.getAllSync<{ created_at: string }>(
+      "SELECT created_at FROM turns WHERE TRIM(user_text) != ''",
+    );
     const daySet = new Set<string>();
     for (const r of turnDates) {
       const day = isoDateUtc(r.created_at);
@@ -600,30 +691,63 @@ export class LocalSpeakOnDb {
       duration_sec: number;
       created_at: string;
       target_language: string;
+      user_text: string;
     }>(
-      `SELECT t.duration_sec, t.created_at, s.target_language
+      `SELECT t.duration_sec, t.created_at, s.target_language, t.user_text
        FROM turns t
        JOIN sessions s ON s.id = t.session_id`,
     );
-    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).getTime();
+
+    const dayBuckets = new Map<string, number>();
+    const orderedKeys: Array<{ date: string; label: string }> = [];
+    const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const d = new Date(now.getTime() - offset * 24 * 60 * 60 * 1000);
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+      dayBuckets.set(key, 0);
+      orderedKeys.push({ date: key, label: weekdayNames[d.getUTCDay()] ?? key.slice(5) });
+    }
+
+    const sevenDaysAgo = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
+    sevenDaysAgo.setUTCHours(0, 0, 0, 0);
+    const cutoffMs = sevenDaysAgo.getTime();
+
     let total = 0;
     let last7 = 0;
+    let totalTurns = 0;
     const byLanguage: Record<string, number> = {};
 
     for (const row of rows) {
+      if ((row.user_text ?? "").trim().length > 0) {
+        totalTurns += 1;
+      }
       const sec = Number(row.duration_sec) || 0;
       total += sec;
-      const ts = new Date(row.created_at).getTime();
-      if (!Number.isNaN(ts) && ts >= sevenDaysAgo) {
+      const dt = new Date(row.created_at);
+      const ts = dt.getTime();
+      if (!Number.isNaN(ts) && ts >= cutoffMs) {
         last7 += sec;
+        const dayKey = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+        if (dayBuckets.has(dayKey)) {
+          dayBuckets.set(dayKey, (dayBuckets.get(dayKey) ?? 0) + sec);
+        }
       }
-      byLanguage[row.target_language] = Math.round(((byLanguage[row.target_language] ?? 0) + sec) * 10) / 10;
+      if (sec > 0 || (row.user_text ?? "").trim().length > 0) {
+        byLanguage[row.target_language] =
+          Math.round(((byLanguage[row.target_language] ?? 0) + sec) * 10) / 10;
+      }
     }
 
     return {
       total_speaking_seconds: Math.round(total * 10) / 10,
       last_7_days_seconds: Math.round(last7 * 10) / 10,
+      total_turns: totalTurns,
       by_language: byLanguage,
+      daily: orderedKeys.map((item) => ({
+        date: item.date,
+        label: item.label,
+        seconds: Math.round((dayBuckets.get(item.date) ?? 0) * 10) / 10,
+      })),
     };
   }
 
@@ -768,12 +892,15 @@ export class LocalSpeakOnDb {
       }
 
       for (const t of parsed.turns) {
+        const checked = t.corrections_checked ? 1 : t.corrections?.length ? 1 : 0;
         this.db.runSync(
-          `INSERT INTO turns (id, session_id, turn_index, user_text, assistant_reply, translation, pinyin, hanzi, user_audio_uri, corrections_json, pronunciation_json, suggested_followups_json, latency_json, duration_sec, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO turns (id, session_id, turn_index, user_text, assistant_reply, translation, pinyin, hanzi, user_audio_uri, corrections_json, corrections_checked, pronunciation_json, suggested_followups_json, latency_json, duration_sec, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              assistant_reply = excluded.assistant_reply,
-             translation = excluded.translation`,
+             translation = excluded.translation,
+             corrections_json = excluded.corrections_json,
+             corrections_checked = excluded.corrections_checked`,
           [
             t.id,
             t.session_id,
@@ -785,6 +912,7 @@ export class LocalSpeakOnDb {
             t.hanzi ?? null,
             t.user_audio_uri ?? null,
             JSON.stringify(t.corrections ?? []),
+            checked,
             t.pronunciation ? JSON.stringify(t.pronunciation) : null,
             JSON.stringify(t.suggested_followups ?? []),
             JSON.stringify(t.latency_ms ?? {}),

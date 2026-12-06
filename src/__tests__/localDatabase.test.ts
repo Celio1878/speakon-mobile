@@ -81,7 +81,11 @@ describe("LocalSpeakOnDb standalone SQLite WAL engine", () => {
     expect(analytics.streak.current_streak_days).toBe(3);
     expect(analytics.streak.longest_streak_days).toBe(3);
     expect(analytics.speakingTime.total_speaking_seconds).toBe(7);
+    expect(analytics.speakingTime.total_turns).toBe(2);
     expect(analytics.speakingTime.by_language.es).toBe(7);
+    expect(analytics.speakingTime.daily.length).toBe(7);
+    expect(analytics.speakingTime.daily.find((d) => d.date === "2026-12-04")?.seconds).toBe(4.5);
+    expect(analytics.speakingTime.daily.find((d) => d.date === "2026-12-05")?.seconds).toBe(2.5);
     expect(analytics.pronunciation.turns_scored).toBe(2);
     expect(analytics.pronunciation.average_score).toBe(85);
     expect(analytics.pronunciation.top_flagged_words).toEqual(["andén"]);
@@ -119,5 +123,83 @@ describe("LocalSpeakOnDb standalone SQLite WAL engine", () => {
     expect(db.listSessions()[0]?.target_language).toBe("zh");
     expect(db.listTurns(session.id)[0]?.assistant_reply).toBe("你好！你想喝什么茶？");
     expect(db.getSettings().tts_speed).toBe(0.8);
+  });
+
+  it("migrates legacy turns tables, cleans JSON replies on read, caches coaching, and excludes starters from streaks", () => {
+    const conn = new Database(":memory:");
+    // Simulate a legacy schema without `corrections_checked`
+    conn.exec(`
+      CREATE TABLE local_profile (id INTEGER PRIMARY KEY CHECK (id = 1), display_name TEXT NOT NULL, created_at TEXT NOT NULL, onboarding_completed INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE user_settings (id INTEGER PRIMARY KEY CHECK (id = 1), native_lang TEXT NOT NULL, target_lang TEXT NOT NULL, script TEXT NOT NULL, hands_free INTEGER NOT NULL, tts_speed REAL NOT NULL, active_tier TEXT NOT NULL, active_llm_id TEXT, active_stt_id TEXT, memory_mode TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE roleplay_presets (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, language TEXT NOT NULL, tier INTEGER NOT NULL, cefr_level TEXT NOT NULL, topic TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, system_directive TEXT NOT NULL, starter_prompt TEXT NOT NULL);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, target_language TEXT NOT NULL, native_language TEXT NOT NULL, cefr_level TEXT NOT NULL, topic TEXT NOT NULL, title TEXT NOT NULL, roleplay_preset_id TEXT, model_name TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE turns (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_index INTEGER NOT NULL, user_text TEXT NOT NULL, assistant_reply TEXT NOT NULL, translation TEXT NOT NULL DEFAULT '', pinyin TEXT, hanzi TEXT, user_audio_uri TEXT, corrections_json TEXT NOT NULL DEFAULT '[]', pronunciation_json TEXT, suggested_followups_json TEXT NOT NULL DEFAULT '[]', latency_json TEXT NOT NULL DEFAULT '{}', duration_sec REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+      CREATE TABLE installed_models (id TEXT PRIMARY KEY, kind TEXT NOT NULL, tier TEXT NOT NULL, filename TEXT NOT NULL, file_uri TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, installed_at TEXT NOT NULL);
+      CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+    const legacyDriver: SqliteDriver = {
+      execSync: (sql) => conn.exec(sql),
+      runSync: (sql, params = []) => {
+        conn.query(sql).run(...params);
+      },
+      getFirstSync: <T,>(sql: string, params: Array<string | number | null> = []) =>
+        (conn.query(sql).get(...params) as T | null) ?? null,
+      getAllSync: <T,>(sql: string, params: Array<string | number | null> = []) =>
+        conn.query(sql).all(...params) as T[],
+    };
+
+    const db = new LocalSpeakOnDb(legacyDriver);
+    const session = db.createSession({
+      target_language: "en",
+      native_language: "pt-BR",
+      cefr_level: "A2",
+      topic: "daily life",
+    });
+
+    // Starter greeting has empty user_text -> should not count toward streak
+    db.appendTurn({
+      session_id: session.id,
+      user_text: "",
+      assistant_reply: "Hi! How is your morning going?",
+      translation: "",
+      corrections_checked: true,
+      created_at: "2026-12-06T09:00:00.000Z",
+    });
+    expect(db.computeStreak(new Date("2026-12-06T12:00:00.000Z")).current_streak_days).toBe(0);
+
+    // Simulate legacy raw truncated JSON row inserted directly
+    legacyDriver.runSync(
+      `INSERT INTO turns (id, session_id, turn_index, user_text, assistant_reply, translation, corrections_json, corrections_checked, latency_json, duration_sec, created_at)
+       VALUES (?, ?, ?, ?, ?, '', '[]', 0, '{}', 1.5, ?)`,
+      [
+        "legacy-turn-1",
+        session.id,
+        1,
+        "I went coffee shop",
+        '{"reply":"Sounds fun! What did you order?","translation":"Parece',
+        "2026-12-06T10:00:00.000Z",
+      ],
+    );
+
+    const hydrated = db.getTurn("legacy-turn-1");
+    expect(hydrated?.assistant_reply).toBe("Sounds fun! What did you order?");
+    expect(hydrated?.corrections_checked).toBe(false);
+
+    const updated = db.updateTurnCoaching("legacy-turn-1", {
+      translation: "Parece divertido! O que você pediu?",
+      corrections: [
+        {
+          original: "I went coffee shop",
+          corrected: "I went to a coffee shop",
+          explanation: "Faltou 'to a' antes de 'coffee shop'.",
+          category: "grammar",
+        },
+      ],
+      corrections_checked: true,
+    });
+    expect(updated?.translation).toBe("Parece divertido! O que você pediu?");
+    expect(updated?.corrections.length).toBe(1);
+    expect(updated?.corrections_checked).toBe(true);
+    expect(db.computeStreak(new Date("2026-12-06T12:00:00.000Z")).current_streak_days).toBe(1);
   });
 });

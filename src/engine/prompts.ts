@@ -1,8 +1,10 @@
 import type { CefrLevel, SpeakOnLangCode } from "@/lib/languages";
+import { looksLikeJsonPayload, sanitizeAssistantText } from "@/engine/speechGuards";
 import type {
   ComposeResult,
   DissectResult,
   GeneratedStory,
+  GrammarCorrection,
   NuanceResult,
   TutorReply,
 } from "@/types/domain";
@@ -40,13 +42,278 @@ const TIER1_DIRECTIVES: Partial<Record<SpeakOnLangCode, string>> = {
 export function sanitizeUntrustedInput(raw: string, maxLen = 600): string {
   return raw
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\ufeff]/g, "")
-    .replace(/<\/?(?:user_utterance|untrusted_learner_input)>/gi, "")
+    .replace(/<\/?(?:user_utterance|untrusted_learner_input|think)>/gi, "")
+    .replace(/<\|(?:im_start|im_end|endoftext|eot_id)\|>/gi, "")
     .trim()
     .slice(0, maxLen);
 }
 
 function explanationLanguageLabel(nativeLang: string): string {
   return nativeLang.toLowerCase().startsWith("pt") ? "Brazilian Portuguese (pt-BR)" : "English";
+}
+
+const FREE_TOPIC_GREETINGS: Record<SpeakOnLangCode, { defaultMsg: string; withTopic: (t: string) => string }> = {
+  en: {
+    defaultMsg: "Hi! What would you like to talk about today?",
+    withTopic: (topic) => `Hi! Let's talk about ${topic}. What's on your mind?`,
+  },
+  es: {
+    defaultMsg: "¡Hola! ¿De qué te gustaría hablar hoy?",
+    withTopic: (topic) => `¡Hola! Hablemos sobre ${topic}. ¿Qué te gustaría contarme?`,
+  },
+  zh: {
+    defaultMsg: "你好！你今天想聊点什么？",
+    withTopic: (topic) => `你好！我们来聊聊${topic}吧，你最近怎么样？`,
+  },
+  pt: {
+    defaultMsg: "Olá! Sobre o que você gostaria de conversar hoje?",
+    withTopic: (topic) => `Olá! Vamos conversar sobre ${topic}. Como você vê esse assunto?`,
+  },
+  de: {
+    defaultMsg: "Hallo! Worüber möchtest du heute sprechen?",
+    withTopic: (topic) => `Hallo! Lass uns über ${topic} sprechen. Wie denkst du darüber?`,
+  },
+  it: {
+    defaultMsg: "Ciao! Di cosa ti va di parlare oggi?",
+    withTopic: (topic) => `Ciao! Parliamo di ${topic}. Cosa ne pensi?`,
+  },
+  fr: {
+    defaultMsg: "Bonjour ! De quoi aimerais-tu parler aujourd'hui ?",
+    withTopic: (topic) => `Bonjour ! Parlons de ${topic}. Qu'en penses-tu ?`,
+  },
+};
+
+export function buildFreeTopicGreeting(lang: SpeakOnLangCode, topic: string): string {
+  const cleanTopic = sanitizeUntrustedInput(topic, 80);
+  const entry = FREE_TOPIC_GREETINGS[lang] ?? FREE_TOPIC_GREETINGS.en;
+  if (!cleanTopic || cleanTopic.toLowerCase() === "daily life") {
+    return entry.defaultMsg;
+  }
+  return entry.withTopic(cleanTopic);
+}
+
+/**
+ * Builds plain-text conversation messages for low-latency on-device voice turns
+ * with a static per-session system prompt to maximize llama.cpp KV prefix reuse.
+ */
+export function buildConversationMessages(params: {
+  userText: string;
+  targetLanguage: SpeakOnLangCode;
+  cefrLevel?: CefrLevel;
+  topic?: string;
+  roleplay?: string | null;
+  openingLine?: string | null;
+  history?: PromptChatMessage[];
+}): PromptChatMessage[] {
+  const level = params.cefrLevel ?? "A2";
+  const cefrNote = CEFR_GUIDANCE[level] ?? CEFR_GUIDANCE.A2;
+  const langLabel = LANGUAGE_LABELS[params.targetLanguage];
+  const roleplayLine = params.roleplay
+    ? `Roleplay scenario: ${params.roleplay}.`
+    : `Conversation topic: ${sanitizeUntrustedInput(params.topic ?? "daily life", 100) || "daily life"}.`;
+  const openingContext = params.openingLine?.trim()
+    ? `Your opening greeting was: "${sanitizeUntrustedInput(params.openingLine, 160)}".`
+    : "";
+  const langRule =
+    params.targetLanguage === "zh"
+      ? "Reply strictly in Simplified Chinese characters (简体中文) only. Do not include Pinyin or English."
+      : `Reply strictly in ${langLabel} only.`;
+
+  const systemPrompt = [
+    "/no_think",
+    `You are SpeakOn, a warm, natural conversation partner and language tutor speaking ${langLabel} at CEFR ${level}.`,
+    cefrNote,
+    roleplayLine,
+    openingContext,
+    langRule,
+    "Keep every reply to 1-2 short spoken sentences (under 25 words).",
+    "Never repeat, echo, translate, or paraphrase what the learner just said. Respond directly to their message and end with one short, natural follow-up question.",
+    "Output plain spoken text only: no JSON, no markdown, no bullet lists, no speaker labels, no emojis, no translations, and no grammar notes.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const messages: PromptChatMessage[] = [{ role: "system", content: systemPrompt }];
+
+  const cleanedHistory: PromptChatMessage[] = [];
+  for (const msg of params.history ?? []) {
+    const content =
+      msg.role === "assistant"
+        ? sanitizeAssistantText(msg.content)
+        : sanitizeUntrustedInput(msg.content, 400);
+    if (!content) continue;
+    // Skip leading assistant turns before the first user turn so Jinja templates alternate user/assistant cleanly.
+    if (cleanedHistory.length === 0 && msg.role !== "user") continue;
+    const prev = cleanedHistory[cleanedHistory.length - 1];
+    if (prev && prev.role === msg.role) {
+      prev.content = `${prev.content}\n${content}`;
+    } else {
+      cleanedHistory.push({ role: msg.role, content });
+    }
+  }
+  const trimmedHistory = cleanedHistory.slice(-6);
+  if (trimmedHistory.length > 0 && trimmedHistory[0].role === "assistant") {
+    trimmedHistory.shift();
+  }
+  if (trimmedHistory.length > 0 && trimmedHistory[trimmedHistory.length - 1].role === "user") {
+    trimmedHistory.pop();
+  }
+  messages.push(...trimmedHistory);
+
+  const cleanUser = sanitizeUntrustedInput(params.userText, 600);
+  messages.push({ role: "user", content: cleanUser });
+  return messages;
+}
+
+export function buildTranslationMessages(params: {
+  text: string;
+  targetLanguage: SpeakOnLangCode;
+  nativeLanguage: string;
+}): PromptChatMessage[] {
+  const sourceLabel = LANGUAGE_LABELS[params.targetLanguage];
+  const nativeLabel = explanationLanguageLabel(params.nativeLanguage);
+  const cleanText = sanitizeUntrustedInput(params.text, 500);
+  return [
+    {
+      role: "system",
+      content: [
+        "/no_think",
+        `Translate the following ${sourceLabel} sentence naturally into ${nativeLabel}.`,
+        "Output only the translated sentence as plain text with no quotes, no notes, and no JSON.",
+      ].join("\n"),
+    },
+    {
+      role: "user",
+      content: cleanText,
+    },
+  ];
+}
+
+export const CORRECTIONS_SCHEMA = {
+  type: "object",
+  properties: {
+    corrections: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          original: { type: "string" },
+          corrected: { type: "string" },
+          explanation: { type: "string" },
+          category: { type: "string" },
+        },
+        required: ["original", "corrected", "explanation", "category"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["corrections"],
+  additionalProperties: false,
+} as const;
+
+export function buildCorrectionsMessages(params: {
+  userText: string;
+  targetLanguage: SpeakOnLangCode;
+  nativeLanguage: string;
+  cefrLevel?: CefrLevel;
+  lowConfidenceWords?: string[] | null;
+}): PromptChatMessage[] {
+  const langLabel = LANGUAGE_LABELS[params.targetLanguage];
+  const nativeLabel = explanationLanguageLabel(params.nativeLanguage);
+  const level = params.cefrLevel ?? "A2";
+  const cleanUser = sanitizeUntrustedInput(params.userText, 500);
+  const pronLine =
+    params.lowConfidenceWords && params.lowConfidenceWords.length > 0
+      ? `Low-confidence spoken words to consider gently: ${params.lowConfidenceWords.join(", ")}.`
+      : "";
+
+  return [
+    {
+      role: "system",
+      content: [
+        "/no_think",
+        `You are a concise ${langLabel} grammar and phrasing coach for a CEFR ${level} learner.`,
+        `Return at most 3 essential corrections inside 'corrections', or an empty array [] if the sentence is already natural.`,
+        `Write every 'explanation' concisely in ${nativeLabel}.`,
+        pronLine,
+        "Respond strictly in valid JSON matching the schema.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    },
+    {
+      role: "user",
+      content: cleanUser,
+    },
+  ];
+}
+
+export function normalizeCorrectionsResult(rawText: string): GrammarCorrection[] {
+  const mapItem = (c: Record<string, unknown>): GrammarCorrection => ({
+    original: String(c.original ?? "").trim(),
+    corrected: String(c.corrected ?? "").trim(),
+    explanation: String(c.explanation ?? "").trim(),
+    category: String(c.category ?? "grammar").trim() || "grammar",
+  });
+
+  const parsed = extractJsonObject<{ corrections?: unknown }>(rawText);
+  if (parsed && Array.isArray(parsed.corrections)) {
+    return parsed.corrections
+      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+      .map(mapItem)
+      .filter((c) => c.original || c.corrected)
+      .slice(0, 3);
+  }
+
+  // Salvage complete correction objects if JSON truncated mid-array.
+  const salvaged: GrammarCorrection[] = [];
+  const cleaned = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "");
+  const arrayStart = cleaned.indexOf("[");
+  if (arrayStart >= 0) {
+    let depth = 0;
+    let objStart = -1;
+    let inString = false;
+    let escape = false;
+    for (let i = arrayStart + 1; i < cleaned.length; i += 1) {
+      const ch = cleaned[i];
+      if (inString) {
+        if (escape) {
+          escape = false;
+        } else if (ch === "\\") {
+          escape = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        if (depth === 0) objStart = i;
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0 && objStart >= 0) {
+          try {
+            const item = JSON.parse(cleaned.slice(objStart, i + 1)) as unknown;
+            if (item && typeof item === "object" && !Array.isArray(item)) {
+              const mapped = mapItem(item as Record<string, unknown>);
+              if (mapped.original || mapped.corrected) {
+                salvaged.push(mapped);
+              }
+            }
+          } catch {
+            // Skip malformed partial object.
+          }
+          objStart = -1;
+        }
+      }
+      if (salvaged.length >= 3) break;
+    }
+  }
+  return salvaged.slice(0, 3);
 }
 
 export function buildTutorMessages(params: {
@@ -356,7 +623,10 @@ export const STORY_SCHEMA = {
  * Strip optional Qwen3 `<think>...</think>` blocks or Markdown fences and extract a JSON object.
  */
 export function extractJsonObject<T extends Record<string, unknown>>(rawText: string): T | null {
-  const withoutThink = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const withoutThink = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .trim();
   const unfenced = withoutThink
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
@@ -385,10 +655,11 @@ export function extractJsonObject<T extends Record<string, unknown>>(rawText: st
 }
 
 export function normalizeTutorReply(rawText: string, fallbackReply = rawText.trim()): TutorReply {
+  const safeFallback = sanitizeAssistantText(fallbackReply) || "Let's keep practicing together!";
   const parsed = extractJsonObject<Record<string, unknown>>(rawText);
   if (!parsed) {
     return {
-      reply: fallbackReply || "Let's keep practicing together!",
+      reply: safeFallback,
       translation: "",
       pinyin: null,
       hanzi: null,
@@ -396,7 +667,8 @@ export function normalizeTutorReply(rawText: string, fallbackReply = rawText.tri
       suggested_followups: [],
     };
   }
-  const reply = typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : fallbackReply;
+  const rawReply = typeof parsed.reply === "string" ? sanitizeAssistantText(parsed.reply) : "";
+  const reply = rawReply || safeFallback;
   const translation = typeof parsed.translation === "string" ? parsed.translation.trim() : "";
   const pinyin = typeof parsed.pinyin === "string" && parsed.pinyin.trim() ? parsed.pinyin.trim() : null;
   const hanzi = typeof parsed.hanzi === "string" && parsed.hanzi.trim() ? parsed.hanzi.trim() : null;
@@ -416,6 +688,14 @@ export function normalizeTutorReply(rawText: string, fallbackReply = rawText.tri
     : [];
 
   return { reply, translation, pinyin, hanzi, corrections, suggested_followups };
+}
+
+function safeNonJsonFallback(rawText: string, defaultMessage: string): string {
+  const cleaned = sanitizeAssistantText(rawText);
+  if (!cleaned || looksLikeJsonPayload(rawText)) {
+    return defaultMessage;
+  }
+  return cleaned;
 }
 
 export function normalizeDissectResult(rawText: string, sentence: string): DissectResult {
@@ -441,7 +721,7 @@ export function normalizeDissectResult(rawText: string, sentence: string): Disse
     natural_translation:
       typeof p.natural_translation === "string" && p.natural_translation.trim()
         ? p.natural_translation.trim()
-        : rawText.trim(),
+        : safeNonJsonFallback(rawText, ""),
     syntax_summary: typeof p.syntax_summary === "string" ? p.syntax_summary.trim() : "",
     particle_rationale: typeof p.particle_rationale === "string" ? p.particle_rationale.trim() : "",
     segments,
@@ -480,7 +760,10 @@ export function normalizeNuanceResult(rawText: string, words: string[]): NuanceR
 
   return {
     words: Array.isArray(p.words) ? p.words.map((x) => String(x)) : words,
-    summary: typeof p.summary === "string" && p.summary.trim() ? p.summary.trim() : rawText.trim(),
+    summary:
+      typeof p.summary === "string" && p.summary.trim()
+        ? p.summary.trim()
+        : safeNonJsonFallback(rawText, `Comparison for ${words.join(", ")}.`),
     register_notes: typeof p.register_notes === "string" ? p.register_notes.trim() : "",
     cultural_pragmatics: typeof p.cultural_pragmatics === "string" ? p.cultural_pragmatics.trim() : undefined,
     profiles,
@@ -514,7 +797,7 @@ export function normalizeComposeResult(rawText: string, original: string): Compo
     grammar_feedback:
       typeof p.grammar_feedback === "string" && p.grammar_feedback.trim()
         ? p.grammar_feedback.trim()
-        : rawText.trim(),
+        : safeNonJsonFallback(rawText, "Unable to parse detailed grammar feedback."),
     register_feedback: typeof p.register_feedback === "string" ? p.register_feedback.trim() : "",
     rewrites,
   };

@@ -4,15 +4,25 @@ import {
   STARTER_FALLBACK_GRAMMAR,
   STARTER_FALLBACK_NUANCES,
   STARTER_FALLBACK_PASSAGES,
+  STARTER_FALLBACK_RADICALS,
+  type OfflineCharEtymology,
   type OfflineCharRecord,
   type OfflineFoundationsData,
   type OfflineGrammarRecord,
   type OfflineNuanceRecord,
   type OfflinePassageRecord,
+  type OfflineRadicalRecord,
 } from "@/data/mandarinStarterFallback";
 import { parseCardJson, scheduleNextFsrsCard } from "@/lib/localFsrs";
+import {
+  computeOutOfLevelRatio,
+  parseIdsTree,
+  segmentMandarinOffline,
+  type CoverageMetrics,
+} from "@/lib/mandarinLinguistics";
 import type { StrokeIndexCandidate, StrokePolyline } from "@/lib/strokeMatcher";
 import type { SqliteDriver } from "@/storage/sqliteTypes";
+import type { GeneratedStory } from "@/types/domain";
 
 export interface LocalStudyCardRow {
   id: string;
@@ -52,6 +62,16 @@ export interface QueuedAiRequestItem {
   native_lang: string;
   hsk_level: number;
   created_at: string;
+}
+
+export interface RadicalTreeNode {
+  symbol: string;
+  operator?: string;
+  label?: string;
+  meaning_en?: string;
+  meaning_pt?: string;
+  pinyin?: string;
+  children: RadicalTreeNode[];
 }
 
 export const MANDARIN_USER_SCHEMA_SQL = `
@@ -179,9 +199,18 @@ export class MandarinOfflineStore {
           stroke_count: number;
           hsk_level: number | null;
           decomposition: string;
+          etymology_json?: string | null;
           resampled_medians_json: string;
         }>("SELECT * FROM hanzi_characters WHERE char = ?", [ch]);
         if (row) {
+          let etymology: OfflineCharEtymology | undefined;
+          if (row.etymology_json) {
+            try {
+              etymology = JSON.parse(row.etymology_json) as OfflineCharEtymology;
+            } catch {
+              etymology = undefined;
+            }
+          }
           return {
             char: row.char,
             traditional: row.traditional ?? row.char,
@@ -191,6 +220,7 @@ export class MandarinOfflineStore {
             stroke_count: row.stroke_count,
             hsk_level: row.hsk_level ?? 1,
             decomposition: row.decomposition,
+            etymology,
             resampled_medians: JSON.parse(row.resampled_medians_json || "[]") as StrokePolyline[],
           };
         }
@@ -342,6 +372,7 @@ export class MandarinOfflineStore {
           summary_pt: string;
           register_notes_en: string;
           register_notes_pt: string;
+          examples_json?: string | null;
         }>("SELECT * FROM nuance_pairs ORDER BY hsk_level, id");
         if (rows.length > 0) {
           return rows.map((r) => ({
@@ -352,6 +383,9 @@ export class MandarinOfflineStore {
             summary_pt: r.summary_pt,
             register_notes_en: r.register_notes_en,
             register_notes_pt: r.register_notes_pt,
+            examples: r.examples_json
+              ? (JSON.parse(r.examples_json) as OfflineNuanceRecord["examples"])
+              : undefined,
           }));
         }
       } catch {
@@ -538,6 +572,165 @@ export class MandarinOfflineStore {
        ON CONFLICT(cache_key) DO UPDATE SET kind = excluded.kind, result_json = excluded.result_json, updated_at = excluded.updated_at`,
       [cacheKey, kind, JSON.stringify(result), new Date().toISOString()],
     );
+  }
+
+  findCuratedNuancePair(words: string[]): OfflineNuanceRecord | null {
+    const cleaned = Array.from(new Set(words.map((w) => w.trim()).filter(Boolean)));
+    if (cleaned.length === 0) return null;
+    const allPairs = this.getNuancePairs();
+    let best: { record: OfflineNuanceRecord; score: number } | null = null;
+    for (const pair of allPairs) {
+      const overlap = cleaned.filter((w) => pair.words.includes(w)).length;
+      if (overlap >= 2 || (cleaned.length === 1 && overlap === 1)) {
+        if (!best || overlap > best.score) {
+          best = { record: pair, score: overlap };
+        }
+      }
+    }
+    return best?.record ?? null;
+  }
+
+  getRadicals(limit = 60): OfflineRadicalRecord[] {
+    if (this.packDb) {
+      try {
+        const rows = this.packDb.getAllSync<{
+          radical: string;
+          kangxi_number: number;
+          pinyin: string;
+          meaning_en: string;
+          meaning_pt: string;
+          stroke_count: number;
+          example_chars_json: string;
+        }>(
+          "SELECT radical, kangxi_number, pinyin, meaning_en, meaning_pt, stroke_count, example_chars_json FROM radical_components ORDER BY kangxi_number ASC LIMIT ?",
+          [limit],
+        );
+        if (rows.length > 0) {
+          return rows.map((r) => ({
+            radical: r.radical,
+            kangxi_number: r.kangxi_number,
+            pinyin: r.pinyin,
+            meaning_en: r.meaning_en,
+            meaning_pt: r.meaning_pt,
+            stroke_count: r.stroke_count,
+            example_chars: JSON.parse(r.example_chars_json || "[]") as string[],
+          }));
+        }
+      } catch {
+        // fallback cleanly
+      }
+    }
+    return STARTER_FALLBACK_RADICALS.slice(0, limit);
+  }
+
+  buildRadicalTree(char: string): {
+    char: string;
+    decomposition: string;
+    radical: string;
+    root: RadicalTreeNode | null;
+  } {
+    const ch = char.trim().slice(0, 1);
+    const info = this.getCharacter(ch);
+    const decomposition = info?.decomposition || ch;
+    const radical = info?.radical || ch;
+    const radicals = new Map(this.getRadicals(220).map((r) => [r.radical, r]));
+    const parsed = parseIdsTree(decomposition);
+
+    const enrichNode = (node: { symbol: string; operator?: string; label?: string; children: ReturnType<typeof parseIdsTree>[] }): RadicalTreeNode => {
+      const rad = radicals.get(node.symbol);
+      const charInfo = !rad && node.children.length === 0 ? this.getCharacter(node.symbol) : null;
+      return {
+        symbol: node.symbol,
+        operator: node.operator,
+        label: node.label,
+        meaning_en: rad?.meaning_en ?? charInfo?.definition,
+        meaning_pt: rad?.meaning_pt,
+        pinyin: rad?.pinyin ?? charInfo?.pinyin,
+        children: node.children
+          .filter((child): child is NonNullable<typeof child> => child !== null)
+          .map((child) => enrichNode(child)),
+      };
+    };
+
+    return {
+      char: ch,
+      decomposition,
+      radical,
+      root: parsed ? enrichNode(parsed) : null,
+    };
+  }
+
+  getKnownVocabSet(maxHskLevel = 1): Set<string> {
+    const known = new Set<string>();
+    for (const c of STARTER_FALLBACK_CHARS) {
+      if (c.hsk_level <= maxHskLevel) {
+        known.add(c.char);
+      }
+    }
+
+    try {
+      const studyRows = this.userDb.getAllSync<{ target_key: string; reps: number; hsk_level: number }>(
+        "SELECT target_key, reps, hsk_level FROM local_mandarin_study_items",
+      );
+      for (const row of studyRows) {
+        if (row.reps > 0 || row.hsk_level <= maxHskLevel) {
+          known.add(row.target_key);
+        }
+      }
+    } catch {
+      // ignore read failure
+    }
+
+    if (this.packDb) {
+      try {
+        const charRows = this.packDb.getAllSync<{ char: string }>(
+          "SELECT char FROM hanzi_characters WHERE hsk_level IS NOT NULL AND hsk_level <= ?",
+          [maxHskLevel],
+        );
+        for (const r of charRows) known.add(r.char);
+
+        const dictRows = this.packDb.getAllSync<{ simplified: string }>(
+          "SELECT simplified FROM mandarin_dictionary_entries WHERE hsk_level IS NOT NULL AND hsk_level <= ?",
+          [maxHskLevel],
+        );
+        for (const r of dictRows) known.add(r.simplified);
+      } catch {
+        // fallback cleanly
+      }
+    }
+
+    return known;
+  }
+
+  computeHskCoverage(tokensOrText: string[] | string, maxHskLevel = 1): CoverageMetrics {
+    const known = this.getKnownVocabSet(maxHskLevel);
+    const tokens =
+      typeof tokensOrText === "string"
+        ? segmentMandarinOffline(tokensOrText, known).map((t) => t.text)
+        : tokensOrText;
+    return computeOutOfLevelRatio(tokens, known);
+  }
+
+  getCachedAiResult<T = Record<string, unknown>>(
+    cacheKey: string,
+    kind: "dissect" | "nuance" | "compose" | "story",
+  ): T | null {
+    const row = this.userDb.getFirstSync<{ result_json: string }>(
+      "SELECT result_json FROM local_cached_ai_results WHERE cache_key = ? AND kind = ?",
+      [cacheKey, kind],
+    );
+    if (!row?.result_json) return null;
+    try {
+      return JSON.parse(row.result_json) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  listSavedStories(): GeneratedStory[] {
+    return this.listCachedAiResults("story")
+      .map((entry) => entry.result as unknown as GeneratedStory)
+      .filter((story) => Boolean(story && story.title_zh && Array.isArray(story.sentences)));
   }
 
   listCachedAiResults(kind?: "dissect" | "nuance" | "compose" | "story"): Array<{

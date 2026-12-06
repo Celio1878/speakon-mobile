@@ -1,11 +1,19 @@
+import { Ionicons } from "@expo/vector-icons";
 import { useAudioRecorder as useStudioRecorder } from "@siteed/audio-studio";
-import { createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, type AudioPlayer } from "expo-audio";
+import {
+  createAudioPlayer,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  type AudioPlayer,
+} from "expo-audio";
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,20 +21,39 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  Badge,
+  Button,
+  Card,
+  ScreenHeader,
+  SegmentedControl,
+  VoiceOrbButton,
+} from "@/components/ui";
 import { useApp } from "@/context/AppContext";
+import { computePcmRms } from "@/engine/vadSession";
+import { formatDurationHuman, formatLatencyMs } from "@/lib/formatters";
 import { type PinyinDisplayMode } from "@/lib/languages";
-import { TONE_HEX_COLORS, parsePinyinSyllables } from "@/lib/pinyin";
-import type { MessageTurn } from "@/types/domain";
+import { parsePinyinSyllables } from "@/lib/pinyin";
+import { useTheme } from "@/theme/ThemeContext";
+import { RADII, SPACING, TABULAR_NUMS, TYPOGRAPHY, getCardShadowStyle } from "@/theme/tokens";
+import type { MessageTurn, RoleplayPreset } from "@/types/domain";
+
+const WAVE_BAR_FACTORS = [0.42, 0.7, 0.94, 1.0, 0.88, 0.64, 0.4];
 
 export default function TalkWorkspaceScreen() {
   const { t } = useTranslation();
+  const { theme } = useTheme();
+  const c = theme.colors;
+  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ session?: string; practice?: string }>();
   const {
     db,
     settings,
+    sessions,
+    installedModels,
     hasActiveLlm,
     hasActiveStt,
-    installedModels,
     orchestrator,
     tts,
     useEarpiece,
@@ -43,26 +70,94 @@ export default function TalkWorkspaceScreen() {
   const [practiceBanner, setPracticeBanner] = useState("");
   const [pinyinMode, setPinyinMode] = useState<PinyinDisplayMode>("full");
   const [translatedIds, setTranslatedIds] = useState<Record<string, boolean>>({});
+  const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
+  const [composerOpen, setComposerOpen] = useState(false);
 
-  // Audio & inference state
+  // Audio & streaming inference state
   const [isPttRecording, setIsPttRecording] = useState(false);
   const [isHandsFree, setIsHandsFree] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [liveStatus, setLiveStatus] = useState("");
+  const [micLevel, setMicLevel] = useState(0);
+  const [shadowTurnId, setShadowTurnId] = useState<string | null>(null);
+  const [shadowBusyId, setShadowBusyId] = useState<string | null>(null);
+  const [shadowResults, setShadowResults] = useState<
+    Record<string, { score: number; transcript: string }>
+  >({});
+  const [pendingUserText, setPendingUserText] = useState("");
+  const [streamingReply, setStreamingReply] = useState("");
   const [busy, setBusy] = useState(false);
 
   const studioRecorder = useStudioRecorder();
   const userPlayerRef = useRef<AudioPlayer | null>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const lastLevelUpdateRef = useRef(0);
+
+  const updateMicLevelThrottled = useCallback((lvl: number) => {
+    const now = Date.now();
+    if (now - lastLevelUpdateRef.current < 65) return;
+    lastLevelUpdateRef.current = now;
+    setMicLevel(Math.max(0.06, Math.min(1, lvl)));
+  }, []);
+
+  // Half-duplex VAD & echo-guard refs
+  const turnInFlightRef = useRef(false);
+  const ttsSpeakingRef = useRef(false);
+  const isHandsFreeRef = useRef(false);
+  const useEarpieceRef = useRef(useEarpiece);
+  const lastTutorReplyRef = useRef("");
+  const lastTtsEndAtRef = useRef(0);
+
+  useEffect(() => {
+    useEarpieceRef.current = useEarpiece;
+  }, [useEarpiece]);
+
+  useEffect(() => {
+    isHandsFreeRef.current = isHandsFree;
+  }, [isHandsFree]);
+
+  const syncVadGate = useCallback(
+    (customCooldownMs?: number) => {
+      if (!isHandsFreeRef.current) return;
+      if (turnInFlightRef.current || ttsSpeakingRef.current) {
+        orchestrator.vad.setMuted(true);
+      } else {
+        const cooldown = customCooldownMs ?? (useEarpieceRef.current ? 200 : 450);
+        orchestrator.vad.setMuted(false, cooldown);
+      }
+    },
+    [orchestrator],
+  );
 
   const activeSession = useMemo(
     () => (sessionId ? db.getSession(sessionId) : null),
     [db, sessionId],
   );
 
+  const activeLlmLabel = useMemo(() => {
+    const llm =
+      installedModels.find((m) => m.id === settings.active_llm_id) ??
+      installedModels.find((m) => m.kind === "llm");
+    return llm?.filename ?? null;
+  }, [installedModels, settings.active_llm_id]);
+
+  const quickRoleplays = useMemo(
+    () => db.listRoleplays(settings.target_lang).slice(0, 4),
+    [db, settings.target_lang],
+  );
+
   useEffect(() => {
-    const unsub = tts.subscribeSpeaking((speaking) => setIsAudioPlaying(speaking));
+    const unsub = tts.subscribeSpeaking((speaking) => {
+      const wasSpeaking = ttsSpeakingRef.current;
+      ttsSpeakingRef.current = speaking;
+      if (wasSpeaking && !speaking) {
+        lastTtsEndAtRef.current = Date.now();
+      }
+      setIsAudioPlaying(speaking);
+      syncVadGate();
+    });
     return unsub;
-  }, [tts]);
+  }, [syncVadGate, tts]);
 
   useEffect(() => {
     if (params.session) {
@@ -73,37 +168,55 @@ export default function TalkWorkspaceScreen() {
 
   useEffect(() => {
     if (activeSessionId && activeSessionId !== sessionId) {
+      if (isHandsFreeRef.current) {
+        void studioRecorder.stopRecording().catch(() => undefined);
+      }
       orchestrator.vad.stop();
+      isHandsFreeRef.current = false;
       setIsHandsFree(false);
       setLiveStatus("");
+      setPendingUserText("");
+      setStreamingReply("");
       setSessionId(activeSessionId);
     }
-  }, [activeSessionId, orchestrator, sessionId]);
+  }, [activeSessionId, orchestrator, sessionId, studioRecorder]);
 
   useEffect(() => {
     if (params.practice) {
       setTextDraft(params.practice);
       setPracticeBanner(params.practice);
+      setComposerOpen(true);
     }
   }, [params.practice]);
 
   useEffect(() => {
     void setAudioModeAsync({
       playsInSilentMode: true,
-      allowsRecording: isPttRecording || isHandsFree,
+      allowsRecording: isPttRecording || isHandsFree || shadowTurnId !== null,
       interruptionMode: "doNotMix",
       shouldPlayInBackground: false,
       shouldRouteThroughEarpiece: useEarpiece,
     }).catch(() => undefined);
-  }, [isPttRecording, isHandsFree, useEarpiece]);
+  }, [isPttRecording, isHandsFree, shadowTurnId, useEarpiece]);
 
   useEffect(() => {
     if (!sessionId) {
       setTurns([]);
+      lastTutorReplyRef.current = "";
       return;
     }
-    setTurns(db.listTurns(sessionId));
+    const loaded = db.listTurns(sessionId);
+    setTurns(loaded);
+    lastTutorReplyRef.current = loaded[loaded.length - 1]?.assistant_reply ?? "";
   }, [db, sessionId]);
+
+  useEffect(() => {
+    if (turns.length > 0 || pendingUserText || streamingReply) {
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      });
+    }
+  }, [turns.length, pendingUserText, streamingReply]);
 
   useEffect(() => {
     return () => {
@@ -114,8 +227,16 @@ export default function TalkWorkspaceScreen() {
   }, [orchestrator, tts]);
 
   const runTurn = useCallback(
-    async (payload: { audioUri?: string; durationHintSec?: number; text?: string }) => {
-      if (!sessionId) return;
+    async (payload: {
+      audioUri?: string;
+      pcm16?: Int16Array;
+      saveUserAudio?: () => string;
+      durationHintSec?: number;
+      text?: string;
+      sessionIdOverride?: string;
+    }) => {
+      const targetSessionId = payload.sessionIdOverride ?? sessionId;
+      if (!targetSessionId || turnInFlightRef.current) return;
       if (!hasActiveLlm) {
         Alert.alert(t("talk.title"), t("talk.setupPrompt"), [
           { text: t("common.cancel"), style: "cancel" },
@@ -123,31 +244,69 @@ export default function TalkWorkspaceScreen() {
         ]);
         return;
       }
+
+      turnInFlightRef.current = true;
+      syncVadGate();
       setBusy(true);
-      setLiveStatus(payload.audioUri ? t("talk.transcribingStatus") : t("talk.thinkingStatus"));
+      setPendingUserText(payload.text?.trim() ?? "");
+      setStreamingReply("");
+      setLiveStatus(
+        payload.audioUri || payload.pcm16
+          ? t("talk.transcribingStatus")
+          : t("talk.thinkingStatus"),
+      );
+
       try {
-        await orchestrator.executeTurn({
-          sessionId,
+        const created = await orchestrator.executeTurn({
+          sessionId: targetSessionId,
           audioUri: payload.audioUri,
+          pcm16: payload.pcm16,
+          saveUserAudio: payload.saveUserAudio,
           durationHintSec: payload.durationHintSec,
           text: payload.text,
           speakReply: true,
+          lastTutorReply: lastTutorReplyRef.current,
+          msSinceTtsEnded: Date.now() - lastTtsEndAtRef.current,
+          onUserTranscript: (recognized) => {
+            setPendingUserText(recognized);
+            setLiveStatus(t("talk.thinkingStatus"));
+          },
+          onPartialReply: (partial) => {
+            setStreamingReply(partial);
+          },
         });
-        setTurns(db.listTurns(sessionId));
-        if (payload.text) {
-          setTextDraft("");
+
+        if (created) {
+          lastTutorReplyRef.current = created.assistant_reply;
+          setTurns(db.listTurns(targetSessionId));
+          if (payload.text) {
+            setTextDraft("");
+          }
+          refreshSessions();
+          refreshAnalytics();
         }
-        refreshSessions();
-        refreshAnalytics();
         setLiveStatus("");
       } catch (err) {
         setLiveStatus("");
         Alert.alert(t("talk.title"), err instanceof Error ? err.message : "On-device turn failed");
       } finally {
+        setPendingUserText("");
+        setStreamingReply("");
         setBusy(false);
+        turnInFlightRef.current = false;
+        syncVadGate();
       }
     },
-    [db, hasActiveLlm, orchestrator, refreshAnalytics, refreshSessions, sessionId, t],
+    [
+      db,
+      hasActiveLlm,
+      orchestrator,
+      refreshAnalytics,
+      refreshSessions,
+      sessionId,
+      syncVadGate,
+      t,
+    ],
   );
 
   const handleTogglePtt = async () => {
@@ -171,13 +330,26 @@ export default function TalkWorkspaceScreen() {
         sampleRate: 16000,
         channels: 1,
         encoding: "pcm_16bit",
+        interval: 80,
+        streamFormat: "float32",
+        android: { audioSource: "voiceRecognition" },
         output: { primary: { enabled: true } },
+        onAudioStream: async (ev) => {
+          if (
+            typeof ev.data === "string" ||
+            ev.data instanceof Float32Array ||
+            ev.data instanceof Int16Array
+          ) {
+            updateMicLevelThrottled(computePcmRms(ev.data) * 5.5);
+          }
+        },
       });
       setIsPttRecording(true);
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } else {
       const recorded = await studioRecorder.stopRecording();
       setIsPttRecording(false);
+      setMicLevel(0);
       if (recorded?.fileUri) {
         const sec = recorded.durationMs ? Math.round((recorded.durationMs / 1000) * 100) / 100 : 0;
         await runTurn({ audioUri: recorded.fileUri, durationHintSec: sec });
@@ -190,8 +362,10 @@ export default function TalkWorkspaceScreen() {
     if (isHandsFree) {
       await studioRecorder.stopRecording().catch(() => undefined);
       orchestrator.vad.stop();
+      isHandsFreeRef.current = false;
       setIsHandsFree(false);
       setLiveStatus("");
+      setMicLevel(0);
       return;
     }
     if (!hasActiveLlm || !hasActiveStt) {
@@ -209,35 +383,116 @@ export default function TalkWorkspaceScreen() {
     }
 
     await orchestrator.ensureVadLoaded();
+    isHandsFreeRef.current = true;
     orchestrator.vad.start({
-      onSpeechStart: () => {
-        tts.stop();
-      },
       onStateLabel: (st) => {
-        setLiveStatus(st === "speaking" ? t("talk.vadSpeaking") : t("talk.vadListening"));
+        if (st === "paused") {
+          setMicLevel(0);
+          setLiveStatus(t("talk.vadPaused"));
+        } else if (st === "speaking") {
+          setLiveStatus(t("talk.vadSpeaking"));
+        } else {
+          setLiveStatus(t("talk.vadListening"));
+        }
       },
-      onUtteranceReady: (wavUri, durationSec) => {
-        void runTurn({ audioUri: wavUri, durationHintSec: durationSec });
+      onLevel: (lvl) => {
+        updateMicLevelThrottled(lvl);
+      },
+      onUtteranceReady: ({ pcm16, durationSec, saveWavFile }) => {
+        if (turnInFlightRef.current || ttsSpeakingRef.current) return;
+        void runTurn({
+          pcm16,
+          durationHintSec: durationSec,
+          saveUserAudio: saveWavFile,
+        });
       },
       onError: (msg) => {
         Alert.alert(t("talk.title"), msg);
       },
     });
+    syncVadGate();
 
     await studioRecorder.startRecording({
       sampleRate: 16000,
       channels: 1,
       encoding: "pcm_16bit",
-      interval: 32,
+      interval: 80,
+      streamFormat: "float32",
+      android: {
+        audioFocusStrategy: "communication",
+        audioSource: "voiceRecognition",
+      },
+      ios: {
+        audioSession: {
+          category: "PlayAndRecord",
+          mode: "VoiceChat",
+          categoryOptions: ["DefaultToSpeaker", "AllowBluetooth"],
+        },
+      },
       output: { primary: { enabled: false } },
       onAudioStream: async (ev) => {
-        if (typeof ev.data === "string" || ev.data instanceof Float32Array || ev.data instanceof Int16Array) {
+        if (
+          typeof ev.data === "string" ||
+          ev.data instanceof Float32Array ||
+          ev.data instanceof Int16Array
+        ) {
           orchestrator.vad.feedPcmChunk(ev.data);
         }
       },
     });
     setIsHandsFree(true);
-    setLiveStatus(t("talk.vadListening"));
+    setLiveStatus(
+      turnInFlightRef.current || ttsSpeakingRef.current
+        ? t("talk.vadPaused")
+        : t("talk.vadListening"),
+    );
+  };
+
+  const handleStopAudio = () => {
+    tts.stop();
+    syncVadGate(150);
+  };
+
+  const handleStartPracticeBanner = () => {
+    const phrase = practiceBanner.trim();
+    if (!phrase) return;
+    setPracticeBanner("");
+    const hasCjk = /[\u4e00-\u9fff]/.test(phrase);
+    if (!sessionId || (hasCjk && activeSession?.target_language !== "zh")) {
+      const created = db.createSession({
+        target_language: hasCjk
+          ? "zh"
+          : (activeSession?.target_language ?? settings.target_lang ?? "en"),
+        native_language: settings.native_lang ?? "en",
+        cefr_level: activeSession?.cefr_level ?? "A2",
+        topic: phrase.slice(0, 60),
+      });
+      setSessionId(created.id);
+      setActiveSessionId(created.id);
+      refreshSessions();
+      void runTurn({ text: phrase, sessionIdOverride: created.id });
+      return;
+    }
+    void runTurn({ text: phrase });
+  };
+
+  const handleQuickStartRoleplay = (rp: RoleplayPreset) => {
+    const created = db.createSession({
+      target_language: rp.language,
+      native_language: settings.native_lang ?? "en",
+      cefr_level: rp.cefr_level,
+      topic: rp.topic,
+      roleplay_preset_id: rp.id,
+      model_name: activeLlmLabel,
+      title: rp.title,
+    });
+    orchestrator.vad.stop();
+    tts.stop();
+    orchestrator.seedSessionStarter(created.id, true);
+    refreshSessions();
+    setActiveSessionId(created.id);
+    setSessionId(created.id);
+    void Haptics.selectionAsync().catch(() => undefined);
   };
 
   const currentTargetLang =
@@ -249,6 +504,31 @@ export default function TalkWorkspaceScreen() {
       rate: settings.tts_speed,
       interrupt: true,
     });
+  };
+
+  const handleToggleTranslation = async (turn: MessageTurn) => {
+    const currentlyShown = Boolean(translatedIds[turn.id]);
+    setTranslatedIds((prev) => ({ ...prev, [turn.id]: !currentlyShown }));
+
+    if (currentlyShown || turn.translation.trim() || translatingIds[turn.id] || !sessionId) {
+      return;
+    }
+    if (!hasActiveLlm) {
+      return;
+    }
+
+    setTranslatingIds((prev) => ({ ...prev, [turn.id]: true }));
+    try {
+      await orchestrator.translateTurn(sessionId, turn.id);
+      setTurns(db.listTurns(sessionId));
+    } catch (err) {
+      Alert.alert(
+        t("talk.title"),
+        err instanceof Error ? err.message : "Translation failed",
+      );
+    } finally {
+      setTranslatingIds((prev) => ({ ...prev, [turn.id]: false }));
+    }
   };
 
   const handleReplayUserAudio = (audioUri: string) => {
@@ -263,351 +543,1070 @@ export default function TalkWorkspaceScreen() {
     }
   };
 
+  const handleShadowTurn = async (turn: MessageTurn) => {
+    if (busy || isHandsFree || isPttRecording) return;
+    if (!hasActiveStt) {
+      Alert.alert(t("talk.title"), t("talk.setupPrompt"));
+      return;
+    }
+
+    if (shadowTurnId === turn.id) {
+      const recorded = await studioRecorder.stopRecording();
+      setShadowTurnId(null);
+      setMicLevel(0);
+      if (!recorded?.fileUri) return;
+      setShadowBusyId(turn.id);
+      try {
+        const sec = recorded.durationMs ? Math.round((recorded.durationMs / 1000) * 100) / 100 : 1.5;
+        const result = await orchestrator.scoreShadowAttempt({
+          referenceText: turn.assistant_reply,
+          audioUri: recorded.fileUri,
+          language: currentTargetLang,
+          durationSec: sec,
+        });
+        setShadowResults((prev) => ({
+          ...prev,
+          [turn.id]: { score: result.score, transcript: result.transcript },
+        }));
+      } catch (err) {
+        Alert.alert(t("talk.title"), err instanceof Error ? err.message : "Shadow scoring failed");
+      } finally {
+        setShadowBusyId(null);
+      }
+      return;
+    }
+
+    if (shadowTurnId) {
+      await studioRecorder.stopRecording().catch(() => undefined);
+      setShadowTurnId(null);
+    }
+
+    const perm = await requestRecordingPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert(t("talk.title"), "Microphone permission is required.");
+      return;
+    }
+    tts.stop();
+    await studioRecorder.startRecording({
+      sampleRate: 16000,
+      channels: 1,
+      encoding: "pcm_16bit",
+      interval: 80,
+      streamFormat: "float32",
+      android: { audioSource: "voiceRecognition" },
+      output: { primary: { enabled: true } },
+      onAudioStream: async (ev) => {
+        if (
+          typeof ev.data === "string" ||
+          ev.data instanceof Float32Array ||
+          ev.data instanceof Int16Array
+        ) {
+          updateMicLevelThrottled(computePcmRms(ev.data) * 5.5);
+        }
+      },
+    });
+    setShadowTurnId(turn.id);
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  };
+
   const isMandarinSession = useMemo(() => currentTargetLang === "zh", [currentTargetLang]);
+  const sessionStats = useMemo(() => {
+    const userTurns = turns.filter((item) => item.user_text.trim().length > 0);
+    const totalSec = userTurns.reduce((sum, item) => sum + (item.duration_sec || 0), 0);
+    return { turnCount: userTurns.length, totalSec };
+  }, [turns]);
+
+  const showComposer =
+    composerOpen || textDraft.trim().length > 0 || Boolean(practiceBanner);
+  const showWaveform = isPttRecording || isHandsFree || shadowTurnId !== null;
+  const lastSession = sessions[0] ?? null;
 
   return (
-    <View style={styles.container}>
-      {/* Top status bar */}
-      <View style={styles.topBar}>
-        <Pressable
-          style={[styles.pill, hasActiveLlm ? styles.pillOk : styles.pillWarn]}
-          onPress={() => router.push("/models")}
-        >
-          <Text style={styles.pillText}>
-            {hasActiveLlm
-              ? t("common.readyTierBadge", { tier: settings.active_tier.toUpperCase() })
-              : t("common.setupNeededBadge")}
-          </Text>
-        </Pressable>
-
-        <View style={styles.rowGap}>
-          <Pressable style={styles.pillNeutral} onPress={() => setUseEarpiece(!useEarpiece)}>
-            <Text style={styles.pillText}>
-              {useEarpiece ? t("talk.earpieceMode") : t("talk.speakerMode")}
-            </Text>
-          </Pressable>
-          <Pressable style={styles.newBtn} onPress={() => router.push("/modals/session-setup")}>
-            <Text style={styles.newBtnText}>{t("talk.newSessionBtn")}</Text>
-          </Pressable>
-        </View>
-      </View>
-
-      {!hasActiveLlm && (
-        <Pressable style={styles.setupBanner} onPress={() => router.push("/models")}>
-          <Text style={styles.setupBannerText}>{t("talk.setupPrompt")}</Text>
-          <Text style={styles.setupBannerLink}>{t("talk.openModelsBtn")}</Text>
-        </Pressable>
-      )}
-
-      {isMandarinSession && (
-        <View style={styles.pinyinRow}>
-          {(["full", "hanzi", "pinyin"] as const).map((mode) => (
+    <KeyboardAvoidingView
+      style={[styles.container, { backgroundColor: c.bgCanvas }]}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      {/* Unified Compact Header */}
+      <ScreenHeader
+        compact
+        leftSlot={
+          <Badge
+            dot
+            tone={hasActiveLlm ? "success" : "warning"}
+            label={
+              hasActiveLlm
+                ? t("common.readyTierBadge", { tier: settings.active_tier.toUpperCase() })
+                : t("common.setupNeededBadge")
+            }
+            onPress={() => router.push("/models")}
+          />
+        }
+        rightSlot={
+          <View style={styles.rowGap}>
             <Pressable
-              key={mode}
-              onPress={() => setPinyinMode(mode)}
-              style={[styles.modeChip, pinyinMode === mode && styles.modeChipActive]}
+              accessibilityRole="button"
+              accessibilityLabel={useEarpiece ? t("talk.earpieceMode") : t("talk.speakerMode")}
+              onPress={() => setUseEarpiece(!useEarpiece)}
+              style={({ pressed }) => [
+                styles.audioRouteBtn,
+                {
+                  backgroundColor: pressed ? c.bgSurfaceHover : c.bgSurfaceSubtle,
+                  borderColor: c.borderStrong,
+                },
+              ]}
             >
-              <Text style={styles.modeChipText}>{mode.toUpperCase()}</Text>
+              <Ionicons
+                name={useEarpiece ? "ear-outline" : "volume-high-outline"}
+                size={15}
+                color={c.textPrimary}
+              />
+              <Text style={[styles.audioRouteText, { color: c.textPrimary }]}>
+                {useEarpiece ? t("talk.earpieceMode") : t("talk.speakerMode")}
+              </Text>
             </Pressable>
-          ))}
-        </View>
-      )}
+            <Button
+              size="sm"
+              icon="add"
+              label={t("talk.newSessionBtn")}
+              onPress={() => router.push("/modals/session-setup")}
+            />
+          </View>
+        }
+      />
 
+      {/* Unified Active Session & Mandarin Pinyin Strip */}
+      {activeSession ? (
+        <View
+          style={[
+            styles.sessionStrip,
+            { backgroundColor: c.bgSurface, borderBottomColor: c.borderSubtle },
+          ]}
+        >
+          <View style={styles.sessionMetaLeft}>
+            <Badge
+              tone="accent"
+              label={`${activeSession.target_language.toUpperCase()} · ${activeSession.cefr_level}`}
+            />
+            <Text style={[styles.sessionTopic, { color: c.textPrimary }]} numberOfLines={1}>
+              {activeSession.topic}
+            </Text>
+          </View>
+          <View style={styles.sessionMetaRight}>
+            <Text style={[styles.sessionStatText, TABULAR_NUMS, { color: c.textMuted }]}>
+              {t("talk.sessionTurns", { count: sessionStats.turnCount })} ·{" "}
+              {formatDurationHuman(sessionStats.totalSec)}
+            </Text>
+            {isMandarinSession ? (
+              <View style={styles.pinyinInlineWrap}>
+                <SegmentedControl
+                  compact
+                  value={pinyinMode}
+                  onChange={setPinyinMode}
+                  options={[
+                    { value: "full", label: t("talk.pinyinShortFull") },
+                    { value: "hanzi", label: t("talk.pinyinShortHanzi") },
+                    { value: "pinyin", label: t("talk.pinyinShortPinyin") },
+                  ]}
+                />
+              </View>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {/* Setup Banner */}
+      {!hasActiveLlm ? (
+        <Pressable
+          onPress={() => router.push("/models")}
+          style={[
+            styles.bannerStrip,
+            { backgroundColor: c.warmSoft, borderBottomColor: c.warmBorder },
+          ]}
+        >
+          <Ionicons name="sparkles-outline" size={16} color={c.warmText} />
+          <Text style={[styles.bannerText, { color: c.warmText }]} numberOfLines={2}>
+            {t("talk.setupPrompt")}
+          </Text>
+          <Ionicons name="chevron-forward" size={16} color={c.warmText} />
+        </Pressable>
+      ) : null}
+
+      {/* Studio Practice Banner */}
       {practiceBanner ? (
-        <View style={styles.practiceBannerRow}>
-          <Text style={styles.practiceBannerText} numberOfLines={1}>
+        <View
+          style={[
+            styles.bannerStrip,
+            { backgroundColor: c.accentSoft, borderBottomColor: c.accentBorder },
+          ]}
+        >
+          <Ionicons name="book-outline" size={15} color={c.accentText} />
+          <Text style={[styles.bannerText, { color: c.accentText }]} numberOfLines={1}>
             {t("talk.practiceBanner", { phrase: practiceBanner })}
           </Text>
-          <Pressable onPress={() => setPracticeBanner("")}>
-            <Text style={styles.closeLink}>{t("common.close")}</Text>
+          <Button
+            size="sm"
+            label={t("talk.startPracticeBtn")}
+            disabled={busy || !hasActiveLlm}
+            onPress={handleStartPracticeBanner}
+          />
+          <Pressable hitSlop={8} onPress={() => setPracticeBanner("")}>
+            <Ionicons name="close" size={18} color={c.accentText} />
           </Pressable>
         </View>
       ) : null}
 
-      {/* Transcript scroll */}
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        {turns.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyTitle}>{t("talk.noSessionTitle")}</Text>
-            <Text style={styles.emptyDesc}>{t("talk.noSessionDesc")}</Text>
+      {/* Transcript or Quick-Start Empty State */}
+      <ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        {turns.length === 0 && !pendingUserText && !streamingReply ? (
+          <View style={styles.emptyWrap}>
+            <Card style={styles.heroCard}>
+              <View style={[styles.heroEmblem, { backgroundColor: c.accentSoft, borderColor: c.accentBorder }]}>
+                <Ionicons name="mic" size={26} color={c.accentText} />
+              </View>
+              <Text style={[TYPOGRAPHY.title, { color: c.textPrimary, textAlign: "center" }]}>
+                {t("talk.noSessionTitle")}
+              </Text>
+              <Text style={[TYPOGRAPHY.body, { color: c.textSecondary, textAlign: "center" }]}>
+                {t("talk.noSessionDesc")}
+              </Text>
+              <View style={styles.heroBtnStack}>
+                <Button
+                  size="lg"
+                  fullWidth
+                  icon="add-circle-outline"
+                  label={t("talk.newSessionBtn")}
+                  onPress={() => router.push("/modals/session-setup")}
+                />
+                {lastSession ? (
+                  <Button
+                    size="md"
+                    variant="soft"
+                    fullWidth
+                    icon="play-outline"
+                    label={t("talk.resumeLastBtn", { title: lastSession.title })}
+                    onPress={() => {
+                      setSessionId(lastSession.id);
+                      setActiveSessionId(lastSession.id);
+                    }}
+                  />
+                ) : null}
+              </View>
+            </Card>
+
+            {quickRoleplays.length > 0 ? (
+              <View style={styles.quickSection}>
+                <Text style={[TYPOGRAPHY.micro, { color: c.textMuted, textTransform: "uppercase" }]}>
+                  {t("talk.quickScenariosTitle")}
+                </Text>
+                <View style={styles.quickGrid}>
+                  {quickRoleplays.map((rp) => (
+                    <Card
+                      key={rp.id}
+                      onPress={() => handleQuickStartRoleplay(rp)}
+                      style={styles.quickCard}
+                    >
+                      <View style={styles.quickCardTop}>
+                        <Badge tone="accent" label={`${rp.language.toUpperCase()} · ${rp.cefr_level}`} />
+                        <Ionicons name="arrow-forward-circle-outline" size={18} color={c.accentText} />
+                      </View>
+                      <Text style={[TYPOGRAPHY.bodyMedium, { color: c.textPrimary }]} numberOfLines={1}>
+                        {rp.title}
+                      </Text>
+                      <Text style={[TYPOGRAPHY.caption, { color: c.textSecondary }]} numberOfLines={2}>
+                        {rp.description}
+                      </Text>
+                    </Card>
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </View>
         ) : (
           turns.map((turn) => {
+            const hasUserSpeech = turn.user_text.trim().length > 0;
             const pinyinTokens = turn.pinyin ? parsePinyinSyllables(turn.pinyin) : [];
             const showTrans = Boolean(translatedIds[turn.id]);
+            const isTranslating = Boolean(translatingIds[turn.id]);
             const cjkSource = turn.hanzi || turn.assistant_reply;
             const cjkMatch = cjkSource.match(/[\u4e00-\u9fff]/);
+            const latencyText = formatLatencyMs(
+              turn.latency_ms?.ttfa_ms ?? turn.latency_ms?.total_ms ?? turn.latency_ms?.llm_ms,
+            );
+
             return (
               <View key={turn.id} style={styles.turnGroup}>
-                <View style={styles.userBubble}>
-                  <Text style={styles.userText}>{turn.user_text}</Text>
-                </View>
+                {hasUserSpeech ? (
+                  <View
+                    style={[
+                      styles.userBubble,
+                      {
+                        backgroundColor: c.userBubbleBg,
+                        borderColor: c.userBubbleBorder,
+                      },
+                    ]}
+                  >
+                    <View style={styles.speakerHeaderRow}>
+                      <Text style={[styles.speakerLabel, { color: c.userBubbleMeta }]}>
+                        {t("talk.youLabel")}
+                      </Text>
+                      {turn.pronunciation ? (
+                        <View
+                          style={[
+                            styles.scoreBadge,
+                            {
+                              backgroundColor: "rgba(255,255,255,0.16)",
+                              borderColor: "rgba(255,255,255,0.28)",
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.scoreBadgeText, TABULAR_NUMS, { color: c.userBubbleText }]}>
+                            {Math.round(turn.pronunciation.overall_score)}%
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={[styles.userText, { color: c.userBubbleText }]}>{turn.user_text}</Text>
+                    {turn.pronunciation?.flagged_words &&
+                    turn.pronunciation.flagged_words.length > 0 ? (
+                      <View style={styles.flaggedRow}>
+                        {turn.pronunciation.flagged_words.slice(0, 4).map((fw, idx) => (
+                          <View
+                            key={`${fw}-${idx}`}
+                            style={[
+                              styles.flaggedChip,
+                              { backgroundColor: c.warmSoft, borderColor: c.warmBorder },
+                            ]}
+                          >
+                            <Text style={[styles.flaggedChipText, { color: c.warmText }]}>{fw}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
 
-                <View style={styles.tutorBubble}>
+                <View
+                  style={[
+                    styles.tutorBubble,
+                    {
+                      backgroundColor: c.tutorBubbleBg,
+                      borderColor: c.tutorBubbleBorder,
+                    },
+                    getCardShadowStyle(theme),
+                  ]}
+                >
+                  <View style={styles.speakerHeaderRow}>
+                    <View style={styles.tutorTitleRow}>
+                      <View style={[styles.tutorDot, { backgroundColor: c.accentPrimary }]} />
+                      <Text style={[styles.speakerLabel, { color: c.accentText }]}>
+                        {t("talk.tutorLabel")}
+                      </Text>
+                    </View>
+                    {latencyText ? (
+                      <Text style={[styles.latencyPill, TABULAR_NUMS, { color: c.textMuted }]}>
+                        {turn.latency_ms?.ttfa_ms
+                          ? `${latencyText} ${t("talk.ttfaShort")}`
+                          : latencyText}
+                      </Text>
+                    ) : null}
+                  </View>
+
                   {turn.hanzi || turn.pinyin ? (
                     <View style={{ gap: 4 }}>
-                      {pinyinMode !== "pinyin" && (
-                        <Text style={styles.tutorText}>{turn.hanzi || turn.assistant_reply}</Text>
-                      )}
-                      {pinyinMode !== "hanzi" && pinyinTokens.length > 0 && (
+                      {pinyinMode !== "pinyin" ? (
+                        <Text style={[TYPOGRAPHY.hanziBody, { color: c.textPrimary }]}>
+                          {turn.hanzi || turn.assistant_reply}
+                        </Text>
+                      ) : null}
+                      {pinyinMode !== "hanzi" && pinyinTokens.length > 0 ? (
                         <Text style={styles.pinyinLine}>
                           {pinyinTokens.map((tok, i) => (
-                            <Text key={`${tok.text}-${i}`} style={{ color: TONE_HEX_COLORS[tok.tone] }}>
+                            <Text
+                              key={`${tok.text}-${i}`}
+                              style={{ color: c.tones[tok.tone], fontWeight: "600" }}
+                            >
                               {tok.text}
                             </Text>
                           ))}
                         </Text>
-                      )}
+                      ) : null}
                     </View>
                   ) : (
-                    <Text style={styles.tutorText}>{turn.assistant_reply}</Text>
+                    <Text style={[TYPOGRAPHY.body, { color: c.textPrimary }]}>
+                      {turn.assistant_reply}
+                    </Text>
                   )}
 
-                  {showTrans && turn.translation ? (
-                    <Text style={styles.translationBox}>{turn.translation}</Text>
-                  ) : null}
-
-                  <View style={styles.turnActions}>
-                    <Pressable style={styles.actionChip} onPress={() => handleReplayTurn(turn)}>
-                      <Text style={styles.actionChipText}>{t("talk.replayBtn")}</Text>
-                    </Pressable>
-                    {turn.user_audio_uri ? (
-                      <Pressable
-                        style={styles.actionChip}
-                        onPress={() => handleReplayUserAudio(turn.user_audio_uri!)}
-                      >
-                        <Text style={styles.actionChipText}>{t("talk.replayUserBtn")}</Text>
-                      </Pressable>
-                    ) : null}
-                    {turn.translation ? (
-                      <Pressable
-                        style={styles.actionChip}
-                        onPress={() =>
-                          setTranslatedIds((prev) => ({ ...prev, [turn.id]: !prev[turn.id] }))
-                        }
-                      >
-                        <Text style={styles.actionChipText}>{t("talk.translationBtn")}</Text>
-                      </Pressable>
-                    ) : null}
+                  {turn.corrections.length > 0 ? (
                     <Pressable
-                      style={styles.actionChip}
                       onPress={() =>
                         router.push({
                           pathname: "/modals/turn-feedback",
                           params: { sessionId, turnId: turn.id },
                         })
                       }
+                      style={[
+                        styles.inlineCorrectionBox,
+                        { backgroundColor: c.warmSoft, borderColor: c.warmBorder },
+                      ]}
                     >
-                      <Text style={styles.actionChipText}>{t("talk.inspectSheetBtn")}</Text>
+                      <View style={styles.correctionTop}>
+                        <Ionicons name="create-outline" size={13} color={c.warmText} />
+                        <Text style={[styles.inlineCorrectionLabel, { color: c.warmText }]}>
+                          {t("talk.correctionsCount", { count: turn.corrections.length })}
+                        </Text>
+                        <Ionicons name="chevron-forward" size={13} color={c.warmText} />
+                      </View>
+                      <Text
+                        style={[styles.inlineCorrectionPreview, { color: c.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {turn.corrections[0].original} → {turn.corrections[0].corrected}
+                      </Text>
                     </Pressable>
-                    {cjkMatch ? (
-                      <>
-                        <Pressable
-                          style={styles.actionChip}
-                          onPress={() =>
-                            router.push({ pathname: "/studio", params: { tab: "lab", text: cjkSource } })
-                          }
-                        >
-                          <Text style={styles.actionChipText}>{t("talk.openStudioBtn")}</Text>
-                        </Pressable>
-                        <Pressable
-                          style={styles.actionChip}
-                          onPress={() =>
-                            router.push({ pathname: "/studio", params: { tab: "write", char: cjkMatch[0] } })
-                          }
-                        >
-                          <Text style={styles.actionChipText}>{t("talk.writeCharBtn")}</Text>
-                        </Pressable>
-                      </>
+                  ) : null}
+
+                  {showTrans ? (
+                    isTranslating && !turn.translation ? (
+                      <View style={[styles.insetNoteBox, { backgroundColor: c.bgSurfaceSubtle }]}>
+                        <Text style={[TYPOGRAPHY.caption, { color: c.textSecondary }]}>
+                          {t("talk.translatingStatus")}
+                        </Text>
+                      </View>
+                    ) : turn.translation ? (
+                      <View style={[styles.insetNoteBox, { backgroundColor: c.bgSurfaceSubtle }]}>
+                        <Text style={[TYPOGRAPHY.caption, { color: c.textPrimary, fontSize: 13 }]}>
+                          {turn.translation}
+                        </Text>
+                      </View>
+                    ) : null
+                  ) : null}
+
+                  {shadowResults[turn.id] ? (
+                    <View
+                      style={[
+                        styles.shadowResultBox,
+                        { backgroundColor: c.successSoft, borderColor: c.successBorder },
+                      ]}
+                    >
+                      <Text style={[styles.shadowResultScore, TABULAR_NUMS, { color: c.successText }]}>
+                        {t("talk.shadowScoreLabel", {
+                          score: Math.round(shadowResults[turn.id].score),
+                        })}
+                      </Text>
+                      {shadowResults[turn.id].transcript ? (
+                        <Text style={[TYPOGRAPHY.caption, { color: c.textPrimary }]}>
+                          {shadowResults[turn.id].transcript}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {/* Primary Action Row */}
+                  <View style={styles.turnActions}>
+                    <Pressable
+                      onPress={() => handleReplayTurn(turn)}
+                      style={[
+                        styles.actionPill,
+                        { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderSubtle },
+                      ]}
+                    >
+                      <Ionicons name="volume-medium-outline" size={14} color={c.accentText} />
+                      <Text style={[styles.actionPillText, { color: c.textPrimary }]}>
+                        {t("talk.replayBtn")}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      disabled={busy || shadowBusyId === turn.id}
+                      onPress={() => void handleShadowTurn(turn)}
+                      style={[
+                        styles.actionPill,
+                        shadowTurnId === turn.id
+                          ? { backgroundColor: c.dangerSoft, borderColor: c.dangerBorder }
+                          : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderSubtle },
+                      ]}
+                    >
+                      <Ionicons
+                        name={shadowTurnId === turn.id ? "stop-circle" : "mic-outline"}
+                        size={14}
+                        color={shadowTurnId === turn.id ? c.dangerText : c.accentText}
+                      />
+                      <Text
+                        style={[
+                          styles.actionPillText,
+                          { color: shadowTurnId === turn.id ? c.dangerText : c.textPrimary },
+                        ]}
+                      >
+                        {shadowBusyId === turn.id
+                          ? t("talk.scoringShadow")
+                          : shadowTurnId === turn.id
+                            ? t("talk.shadowStopBtn")
+                            : t("talk.shadowBtn")}
+                      </Text>
+                    </Pressable>
+
+                    {turn.user_audio_uri ? (
+                      <Pressable
+                        onPress={() => handleReplayUserAudio(turn.user_audio_uri!)}
+                        style={[
+                          styles.actionPill,
+                          { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderSubtle },
+                        ]}
+                      >
+                        <Ionicons name="play-outline" size={14} color={c.accentText} />
+                        <Text style={[styles.actionPillText, { color: c.textPrimary }]}>
+                          {t("talk.replayUserBtn")}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    <Pressable
+                      onPress={() => void handleToggleTranslation(turn)}
+                      style={[
+                        styles.actionPill,
+                        showTrans
+                          ? { backgroundColor: c.accentSoft, borderColor: c.accentBorder }
+                          : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderSubtle },
+                      ]}
+                    >
+                      <Ionicons name="language-outline" size={14} color={c.accentText} />
+                      <Text
+                        style={[
+                          styles.actionPillText,
+                          { color: showTrans ? c.accentText : c.textPrimary },
+                        ]}
+                      >
+                        {isTranslating ? t("talk.translatingStatus") : t("talk.translationBtn")}
+                      </Text>
+                    </Pressable>
+
+                    {hasUserSpeech ? (
+                      <Pressable
+                        onPress={() =>
+                          router.push({
+                            pathname: "/modals/turn-feedback",
+                            params: { sessionId, turnId: turn.id },
+                          })
+                        }
+                        style={[
+                          styles.actionPill,
+                          { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderSubtle },
+                        ]}
+                      >
+                        <Ionicons name="analytics-outline" size={14} color={c.accentText} />
+                        <Text style={[styles.actionPillText, { color: c.textPrimary }]}>
+                          {t("talk.inspectSheetBtn")}
+                        </Text>
+                      </Pressable>
                     ) : null}
                   </View>
+
+                  {/* Separated Slim Mandarin Studio Strip */}
+                  {cjkMatch ? (
+                    <View style={[styles.studioStrip, { borderTopColor: c.borderSubtle }]}>
+                      <Text style={[styles.studioStripLabel, { color: c.textMuted }]}>
+                        {t("talk.studioLinksLabel")}
+                      </Text>
+                      <Pressable
+                        onPress={() =>
+                          router.push({ pathname: "/studio", params: { tab: "read", text: cjkSource } })
+                        }
+                        style={[styles.studioLink, { backgroundColor: c.accentSoft }]}
+                      >
+                        <Ionicons name="reader-outline" size={12} color={c.accentText} />
+                        <Text style={[styles.studioLinkText, { color: c.accentText }]}>
+                          {t("talk.readInStudioBtn")}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          router.push({ pathname: "/studio", params: { tab: "lab", text: cjkSource } })
+                        }
+                        style={[styles.studioLink, { backgroundColor: c.accentSoft }]}
+                      >
+                        <Ionicons name="flask-outline" size={12} color={c.accentText} />
+                        <Text style={[styles.studioLinkText, { color: c.accentText }]}>
+                          {t("talk.openStudioBtn")}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          router.push({ pathname: "/studio", params: { tab: "write", char: cjkMatch[0] } })
+                        }
+                        style={[styles.studioLink, { backgroundColor: c.accentSoft }]}
+                      >
+                        <Ionicons name="brush-outline" size={12} color={c.accentText} />
+                        <Text style={[styles.studioLinkText, { color: c.accentText }]}>
+                          {t("talk.writeCharBtn")}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </View>
               </View>
             );
           })
         )}
 
-        {liveStatus ? <Text style={styles.liveChip}>{liveStatus}</Text> : null}
+        {pendingUserText || streamingReply ? (
+          <View style={styles.turnGroup}>
+            {pendingUserText ? (
+              <View
+                style={[
+                  styles.userBubble,
+                  { backgroundColor: c.userBubbleBg, borderColor: c.userBubbleBorder },
+                ]}
+              >
+                <Text style={[styles.userText, { color: c.userBubbleText }]}>{pendingUserText}</Text>
+              </View>
+            ) : null}
+            {streamingReply ? (
+              <View
+                style={[
+                  styles.tutorBubble,
+                  { backgroundColor: c.tutorBubbleBg, borderColor: c.tutorBubbleBorder },
+                  getCardShadowStyle(theme),
+                ]}
+              >
+                <Text style={[TYPOGRAPHY.body, { color: c.textPrimary }]}>{streamingReply}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {liveStatus ? (
+          <View style={styles.liveStatusWrap}>
+            <Badge dot tone="accent" label={liveStatus} />
+          </View>
+        ) : null}
       </ScrollView>
 
-      {/* Bottom Voice Dock */}
+      {/* Voice-First Bottom Dock */}
       {sessionId ? (
-        <View style={styles.voiceDock}>
-          <View style={styles.voiceBtnRow}>
-            <Pressable
-              style={[styles.pttBtn, isPttRecording && styles.pttActive]}
-              disabled={busy || isHandsFree}
-              onPress={() => void handleTogglePtt()}
-            >
-              <Text style={styles.btnTextWhite}>
-                {isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
-              </Text>
-            </Pressable>
+        <View
+          style={[
+            styles.voiceDock,
+            {
+              backgroundColor: c.bgSurface,
+              borderTopColor: c.borderSubtle,
+              paddingBottom: Math.max(SPACING.sm, insets.bottom > 0 ? 4 : SPACING.sm),
+            },
+          ]}
+        >
+          {showWaveform ? (
+            <View style={styles.waveformRow}>
+              {WAVE_BAR_FACTORS.map((factor, idx) => {
+                const height = Math.max(5, Math.min(26, Math.round(5 + micLevel * factor * 22)));
+                return (
+                  <View
+                    key={idx}
+                    style={[
+                      styles.waveBar,
+                      {
+                        height,
+                        backgroundColor: isPttRecording || shadowTurnId ? c.danger : c.accentPrimary,
+                      },
+                    ]}
+                  />
+                );
+              })}
+            </View>
+          ) : null}
 
+          <View style={styles.orbDockRow}>
+            {/* Left: Hands-Free VAD toggle */}
             <Pressable
-              style={[styles.wsBtn, isHandsFree && styles.wsActive]}
               disabled={busy || isPttRecording}
               onPress={() => void handleToggleHandsFree()}
+              style={[
+                styles.sideDockBtn,
+                isHandsFree
+                  ? { backgroundColor: c.accentSoft, borderColor: c.accentBorder }
+                  : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
+                (busy || isPttRecording) && { opacity: 0.45 },
+              ]}
             >
-              <Text style={styles.btnTextWhite}>
+              <Ionicons
+                name={isHandsFree ? "radio" : "radio-outline"}
+                size={16}
+                color={isHandsFree ? c.accentText : c.textPrimary}
+              />
+              <Text
+                style={[
+                  styles.sideDockText,
+                  { color: isHandsFree ? c.accentText : c.textPrimary },
+                ]}
+                numberOfLines={1}
+              >
                 {isHandsFree ? t("talk.handsFreeStop") : t("talk.handsFreeStart")}
               </Text>
             </Pressable>
 
-            {isAudioPlaying && (
-              <Pressable style={styles.bargeBtn} onPress={() => tts.stop()}>
-                <Text style={styles.btnTextWhite}>{t("talk.bargeInStop")}</Text>
+            {/* Center: Focal Mic Orb */}
+            <View style={styles.orbCenter}>
+              <VoiceOrbButton
+                recording={isPttRecording}
+                disabled={busy || isHandsFree}
+                onPress={() => void handleTogglePtt()}
+                accessibilityLabel={isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
+              />
+              <Text style={[styles.orbHint, { color: isPttRecording ? c.dangerText : c.textMuted }]}>
+                {isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
+              </Text>
+            </View>
+
+            {/* Right: Stop Audio (when speaking) OR Keyboard Composer toggle */}
+            {isAudioPlaying ? (
+              <Pressable
+                onPress={handleStopAudio}
+                style={[
+                  styles.sideDockBtn,
+                  { backgroundColor: c.warmSoft, borderColor: c.warmBorder },
+                ]}
+              >
+                <Ionicons name="volume-mute-outline" size={16} color={c.warmText} />
+                <Text style={[styles.sideDockText, { color: c.warmText }]} numberOfLines={1}>
+                  {t("talk.bargeInStop")}
+                </Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => setComposerOpen((prev) => !prev)}
+                style={[
+                  styles.sideDockBtn,
+                  showComposer
+                    ? { backgroundColor: c.accentSoft, borderColor: c.accentBorder }
+                    : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
+                ]}
+              >
+                <Ionicons
+                  name={showComposer ? "chevron-down" : "chatbubble-ellipses-outline"}
+                  size={16}
+                  color={showComposer ? c.accentText : c.textPrimary}
+                />
+                <Text
+                  style={[
+                    styles.sideDockText,
+                    { color: showComposer ? c.accentText : c.textPrimary },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {showComposer ? t("talk.hideKeyboardBtn") : t("talk.typeBtn")}
+                </Text>
               </Pressable>
             )}
           </View>
 
-          <View style={styles.textRow}>
-            <TextInput
-              style={styles.textInput}
-              value={textDraft}
-              onChangeText={setTextDraft}
-              placeholder={t("talk.textPlaceholder")}
-              placeholderTextColor="#64748B"
-            />
-            <Pressable
-              style={styles.sendBtn}
-              disabled={busy || !textDraft.trim()}
-              onPress={() => void runTurn({ text: textDraft })}
-            >
-              <Text style={styles.btnTextWhite}>{t("talk.sendBtn")}</Text>
-            </Pressable>
-          </View>
+          {showComposer ? (
+            <View style={styles.textRow}>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: c.bgSurfaceSubtle,
+                    borderColor: c.borderStrong,
+                    color: c.textPrimary,
+                  },
+                ]}
+                value={textDraft}
+                onChangeText={setTextDraft}
+                placeholder={t("talk.textPlaceholder")}
+                placeholderTextColor={c.textMuted}
+                returnKeyType="send"
+                onSubmitEditing={() => {
+                  if (!busy && textDraft.trim()) {
+                    void runTurn({ text: textDraft });
+                  }
+                }}
+              />
+              <Pressable
+                disabled={busy || !textDraft.trim()}
+                onPress={() => void runTurn({ text: textDraft })}
+                accessibilityRole="button"
+                accessibilityLabel={t("talk.sendBtn")}
+                style={[
+                  styles.sendOrbBtn,
+                  {
+                    backgroundColor:
+                      busy || !textDraft.trim() ? c.bgSurfaceSubtle : c.accentPrimary,
+                    borderColor: busy || !textDraft.trim() ? c.borderSubtle : c.accentPrimary,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="arrow-up"
+                  size={18}
+                  color={busy || !textDraft.trim() ? c.textMuted : c.textOnAccent}
+                />
+              </Pressable>
+            </View>
+          ) : null}
         </View>
       ) : null}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#050814" },
-  topBar: {
+  container: { flex: 1 },
+  rowGap: { flexDirection: "row", alignItems: "center", gap: SPACING.sm },
+  audioRouteBtn: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+  },
+  audioRouteText: { fontSize: 12, fontWeight: "600" },
+  sessionStrip: {
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    gap: 6,
   },
-  rowGap: { flexDirection: "row", alignItems: "center", gap: 8 },
-  pill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1 },
-  pillOk: { backgroundColor: "#062B22", borderColor: "#10B981" },
-  pillWarn: { backgroundColor: "#2B1B07", borderColor: "#F59E0B" },
-  pillNeutral: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "#0F172A",
+  sessionMetaLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACING.sm,
   },
-  pillText: { color: "#F8FAFC", fontSize: 11, fontWeight: "700" },
-  newBtn: { backgroundColor: "#6366F1", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
-  newBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
-  setupBanner: {
-    backgroundColor: "#1E1B4B",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+  sessionTopic: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  sessionMetaRight: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
+    gap: SPACING.sm,
   },
-  setupBannerText: { color: "#E0E7FF", fontSize: 12, fontWeight: "600", flex: 1 },
-  setupBannerLink: { color: "#A5B4FC", fontSize: 12, fontWeight: "800" },
-  pinyinRow: { flexDirection: "row", gap: 8, paddingHorizontal: 14, paddingTop: 8 },
-  modeChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#334155",
+  sessionStatText: { fontSize: 11, fontWeight: "600" },
+  pinyinInlineWrap: { width: 158 },
+  bannerStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm + 1,
+    borderBottomWidth: 1,
+    gap: SPACING.sm,
   },
-  modeChipActive: { borderColor: "#818CF8", backgroundColor: "#312E81" },
-  modeChipText: { color: "#E2E8F0", fontSize: 11, fontWeight: "700" },
+  bannerText: { flex: 1, fontSize: 12, fontWeight: "600" },
   scroll: { flex: 1 },
-  scrollContent: { padding: 14, gap: 14 },
-  emptyBox: { paddingVertical: 60, alignItems: "center", gap: 8 },
-  emptyTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
-  emptyDesc: { color: "#94A3B8", fontSize: 13, textAlign: "center" },
-  turnGroup: { gap: 8 },
+  scrollContent: {
+    padding: SPACING.lg,
+    gap: SPACING.lg,
+    paddingBottom: SPACING.xxl,
+  },
+  emptyWrap: {
+    gap: SPACING.xl,
+    paddingTop: SPACING.sm,
+  },
+  heroCard: {
+    alignItems: "center",
+    paddingVertical: SPACING.xl,
+    gap: SPACING.md,
+  },
+  heroEmblem: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  heroBtnStack: {
+    width: "100%",
+    gap: SPACING.sm,
+    marginTop: SPACING.xs,
+  },
+  quickSection: { gap: SPACING.sm },
+  quickGrid: { gap: SPACING.sm },
+  quickCard: { gap: 4, padding: SPACING.md + 2 },
+  quickCardTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  turnGroup: { gap: SPACING.sm },
   userBubble: {
     alignSelf: "flex-end",
     maxWidth: "85%",
-    backgroundColor: "#312E81",
-    borderColor: "#4F46E5",
     borderWidth: 1,
-    borderRadius: 16,
-    padding: 12,
+    borderRadius: RADII.xl,
+    borderBottomRightRadius: 6,
+    padding: SPACING.md + 2,
+    gap: 5,
   },
-  userText: { color: "#FFFFFF", fontSize: 14 },
+  userText: { fontSize: 15, lineHeight: 21 },
   tutorBubble: {
     alignSelf: "flex-start",
-    maxWidth: "92%",
-    backgroundColor: "#0B1124",
-    borderColor: "#1E293B",
+    width: "94%",
     borderWidth: 1,
-    borderRadius: 16,
-    padding: 12,
-    gap: 8,
+    borderRadius: RADII.xl,
+    borderBottomLeftRadius: 6,
+    padding: SPACING.md + 2,
+    gap: SPACING.sm + 2,
   },
-  tutorText: { color: "#F1F5F9", fontSize: 15, lineHeight: 21 },
-  pinyinLine: { fontSize: 14, lineHeight: 20 },
-  translationBox: { color: "#CBD5E1", fontSize: 13, backgroundColor: "#050814", padding: 8, borderRadius: 8 },
-  turnActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  actionChip: {
-    backgroundColor: "#111827",
-    borderColor: "#334155",
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  actionChipText: { color: "#A5B4FC", fontSize: 11, fontWeight: "600" },
-  liveChip: { color: "#A5B4FC", fontSize: 12, fontStyle: "italic" },
-  voiceDock: {
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-    backgroundColor: "#070B18",
-    padding: 12,
-    gap: 10,
-  },
-  voiceBtnRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  pttBtn: { backgroundColor: "#6366F1", paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12 },
-  pttActive: { backgroundColor: "#E11D48" },
-  wsBtn: { backgroundColor: "#0F172A", borderWidth: 1, borderColor: "#334155", paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12 },
-  wsActive: { backgroundColor: "#065F46", borderColor: "#10B981" },
-  bargeBtn: { backgroundColor: "#B45309", paddingHorizontal: 12, paddingVertical: 11, borderRadius: 12 },
-  btnTextWhite: { color: "#FFFFFF", fontSize: 12, fontWeight: "700", textAlign: "center" },
-  textRow: { flexDirection: "row", gap: 8 },
-  textInput: {
-    flex: 1,
-    backgroundColor: "#050814",
-    borderColor: "#334155",
-    borderWidth: 1,
-    borderRadius: 10,
-    color: "#FFFFFF",
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
-  },
-  sendBtn: { backgroundColor: "#1E293B", paddingHorizontal: 14, borderRadius: 10, justifyContent: "center" },
-  closeLink: { color: "#818CF8", fontSize: 13, fontWeight: "700" },
-  practiceBannerRow: {
+  speakerHeaderRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#1E1B4B",
-    borderBottomWidth: 1,
-    borderBottomColor: "#4F46E5",
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    gap: 8,
+    gap: SPACING.sm,
   },
-  practiceBannerText: { color: "#E0E7FF", fontSize: 12, fontWeight: "600", flex: 1 },
+  tutorTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  tutorDot: { width: 7, height: 7, borderRadius: 4 },
+  speakerLabel: {
+    fontSize: 11,
+    fontWeight: "800",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  scoreBadge: {
+    borderWidth: 1,
+    borderRadius: RADII.full,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  scoreBadgeText: { fontSize: 11, fontWeight: "800" },
+  latencyPill: { fontSize: 11, fontWeight: "600" },
+  pinyinLine: { fontSize: 14, lineHeight: 21 },
+  flaggedRow: { flexDirection: "row", flexWrap: "wrap", gap: 5, marginTop: 3 },
+  flaggedChip: {
+    borderWidth: 1,
+    borderRadius: RADII.sm,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  flaggedChipText: { fontSize: 11, fontWeight: "700" },
+  inlineCorrectionBox: {
+    borderWidth: 1,
+    borderRadius: RADII.md,
+    padding: SPACING.sm + 2,
+    gap: 3,
+  },
+  correctionTop: { flexDirection: "row", alignItems: "center", gap: 5 },
+  inlineCorrectionLabel: { flex: 1, fontSize: 11, fontWeight: "800" },
+  inlineCorrectionPreview: { fontSize: 13, fontWeight: "500" },
+  insetNoteBox: {
+    borderRadius: RADII.md,
+    padding: SPACING.sm + 2,
+  },
+  shadowResultBox: {
+    borderWidth: 1,
+    borderRadius: RADII.md,
+    padding: SPACING.sm + 2,
+    gap: 2,
+  },
+  shadowResultScore: { fontSize: 12, fontWeight: "800" },
+  turnActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  actionPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: RADII.full,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  actionPillText: { fontSize: 11, fontWeight: "600" },
+  studioStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+    paddingTop: SPACING.sm,
+    borderTopWidth: 1,
+  },
+  studioStripLabel: { fontSize: 10, fontWeight: "700", textTransform: "uppercase", marginRight: 2 },
+  studioLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: RADII.full,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  studioLinkText: { fontSize: 11, fontWeight: "700" },
+  liveStatusWrap: { alignItems: "flex-start" },
+  voiceDock: {
+    borderTopWidth: 1,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.sm,
+    gap: SPACING.sm,
+  },
+  waveformRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    height: 26,
+    gap: 5,
+  },
+  waveBar: {
+    width: 5,
+    borderRadius: 3,
+  },
+  orbDockRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: SPACING.sm,
+  },
+  sideDockBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: RADII.lg,
+    paddingHorizontal: 10,
+    paddingVertical: 11,
+  },
+  sideDockText: { fontSize: 12, fontWeight: "700" },
+  orbCenter: {
+    alignItems: "center",
+    gap: 2,
+  },
+  orbHint: {
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  textRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACING.sm,
+    paddingTop: 2,
+  },
+  textInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: RADII.full,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    fontSize: 14,
+  },
+  sendOrbBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
 });

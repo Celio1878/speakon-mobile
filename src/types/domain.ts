@@ -81,6 +81,8 @@ export interface TutorReply {
 
 export interface TurnLatencyMs {
   stt_ms?: number;
+  ttft_ms?: number;
+  ttfa_ms?: number;
   llm_ms?: number;
   tts_ms?: number;
   total_ms?: number;
@@ -97,6 +99,7 @@ export interface MessageTurn {
   hanzi: string | null;
   user_audio_uri: string | null;
   corrections: GrammarCorrection[];
+  corrections_checked?: boolean;
   pronunciation: PronunciationResult | null;
   suggested_followups: string[];
   latency_ms: TurnLatencyMs;
@@ -110,10 +113,18 @@ export interface StreakStats {
   active_days: string[];
 }
 
+export interface DailySpeakingItem {
+  date: string;
+  label: string;
+  seconds: number;
+}
+
 export interface SpeakingTimeStats {
   total_speaking_seconds: number;
   last_7_days_seconds: number;
+  total_turns: number;
   by_language: Record<string, number>;
+  daily: DailySpeakingItem[];
 }
 
 export interface PronunciationAnalytics {
@@ -142,6 +153,8 @@ export interface DissectResult {
   sentence: string;
   traditional: string;
   pinyin: string;
+  spoken_pinyin?: string;
+  has_sandhi?: boolean;
   literal_gloss: string;
   natural_translation: string;
   syntax_summary: string;
@@ -200,6 +213,8 @@ export interface GeneratedStory {
   title_zh: string;
   title_en: string;
   title_pt: string;
+  vocab_coverage_pct?: number;
+  out_of_level_ratio?: number;
   sentences: Array<{
     simplified: string;
     traditional: string;

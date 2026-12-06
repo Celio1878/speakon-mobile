@@ -2,14 +2,26 @@ import { describe, expect, it } from "bun:test";
 import { concatInt16Chunks, encodePcm16ToWav, pcmBytesDurationSec } from "@/audio/wavEncoder";
 import { enrichMandarinReply, isValidTonePinyin } from "@/engine/pinyinEnricher";
 import {
+  buildConversationMessages,
+  buildCorrectionsMessages,
+  buildFreeTopicGreeting,
+  buildTranslationMessages,
   buildTutorMessages,
   extractJsonObject,
   normalizeComposeResult,
+  normalizeCorrectionsResult,
   normalizeDissectResult,
   normalizeNuanceResult,
   normalizeStoryResult,
   normalizeTutorReply,
 } from "@/engine/prompts";
+import {
+  cleanWhisperTranscript,
+  isEchoedTutorReply,
+  isLikelySelfEcho,
+  looksLikeJsonPayload,
+  sanitizeAssistantText,
+} from "@/engine/speechGuards";
 import {
   computePronunciationScore,
   scoreRepeatAfterMe,
@@ -83,5 +95,126 @@ describe("Pure On-Device AI Pipeline Helpers", () => {
     expect(String.fromCharCode(...Array.from(wav.slice(0, 4)))).toBe("RIFF");
     expect(String.fromCharCode(...Array.from(wav.slice(8, 12)))).toBe("WAVE");
     expect(pcmBytesDurationSec(32000, 16000)).toBe(1);
+  });
+
+  it("sanitizes assistant replies, recovers truncated JSON, and never leaks raw JSON", () => {
+    const truncated = `<think>thinking process`;
+    expect(sanitizeAssistantText(truncated)).toBe("");
+
+    const truncatedJson = `{"reply":"Sure, I'd love a cup of tea! \\"Hot\\" please.","translation":"Claro`;
+    expect(sanitizeAssistantText(truncatedJson)).toBe('Sure, I\'d love a cup of tea! "Hot" please.');
+
+    const unparseableJson = `{"translation":"Only translation, missing reply`;
+    expect(sanitizeAssistantText(unparseableJson)).toBe("");
+    expect(looksLikeJsonPayload(unparseableJson)).toBe(true);
+
+    const prefixed = `Tutor: "How was your morning?"<|im_end|>`;
+    expect(sanitizeAssistantText(prefixed)).toBe("How was your morning?");
+
+    const normalized = normalizeTutorReply(unparseableJson);
+    expect(normalized.reply).toBe("Let's keep practicing together!");
+    expect(looksLikeJsonPayload(normalized.reply)).toBe(false);
+  });
+
+  it("cleans Whisper annotations/hallucinations and catches acoustic & LLM echoes", () => {
+    expect(cleanWhisperTranscript("[_BEG_] [BLANK_AUDIO] ♪ (music) ")).toBe("");
+    expect(cleanWhisperTranscript("Thank you.", 0.8)).toBe("");
+    expect(cleanWhisperTranscript("Thank you for helping me today.", 2.1)).toBe(
+      "Thank you for helping me today.",
+    );
+    expect(cleanWhisperTranscript("我想喝一杯茶 [NOISE]", 1.2)).toBe("我想喝一杯茶");
+
+    expect(
+      isLikelySelfEcho(
+        "What would you like to drink today?",
+        "Welcome in! What would you like to drink today?",
+        800,
+      ),
+    ).toBe(true);
+    expect(
+      isLikelySelfEcho(
+        "What would you like to drink today?",
+        "Welcome in! What would you like to drink today?",
+        4500,
+      ),
+    ).toBe(false);
+    expect(
+      isLikelySelfEcho("I want an iced coffee please", "Welcome! What can I get for you?", 500),
+    ).toBe(false);
+
+    expect(isEchoedTutorReply("I went to the park yesterday", "I went to the park yesterday")).toBe(
+      true,
+    );
+    expect(isEchoedTutorReply("昨天我去公园了", "昨天我去公园了")).toBe(true);
+    expect(
+      isEchoedTutorReply("I went to the park yesterday", "Nice! What did you do at the park?"),
+    ).toBe(false);
+  });
+
+  it("builds KV-cache-friendly plain-text conversation messages and localized greetings", () => {
+    for (const lang of SPEAKON_LANGUAGES) {
+      expect(buildFreeTopicGreeting(lang.code, "daily life").length).toBeGreaterThan(5);
+      expect(buildFreeTopicGreeting(lang.code, "coffee").length).toBeGreaterThan(5);
+    }
+
+    const turn1 = buildConversationMessages({
+      userText: "I like black coffee",
+      targetLanguage: "en",
+      cefrLevel: "A2",
+      topic: "ordering-food",
+      openingLine: "Welcome in! What can I get started for you?",
+      history: [{ role: "assistant", content: "Welcome in! What can I get started for you?" }],
+    });
+    const turn2 = buildConversationMessages({
+      userText: "Just one espresso please",
+      targetLanguage: "en",
+      cefrLevel: "A2",
+      topic: "ordering-food",
+      openingLine: "Welcome in! What can I get started for you?",
+      history: [
+        { role: "user", content: "I like black coffee" },
+        { role: "assistant", content: '{"reply":"Great choice! Would you like it hot or iced?"}' },
+      ],
+    });
+
+    // System prompt stays static across turns so llama.cpp reuses KV cache prefix.
+    expect(turn1[0].content).toBe(turn2[0].content);
+    expect(turn1[0].content).toContain("Never repeat, echo");
+    // Leading assistant-only starter turn is skipped for strict user/assistant alternation.
+    expect(turn1.map((m) => m.role)).toEqual(["system", "user"]);
+    expect(turn2.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(turn2[2].content).toBe("Great choice! Would you like it hot or iced?");
+
+    const trMsgs = buildTranslationMessages({
+      text: "Bonjour !",
+      targetLanguage: "fr",
+      nativeLanguage: "pt-BR",
+    });
+    expect(trMsgs[0].content).toContain("Brazilian Portuguese");
+  });
+
+  it("recovers truncated corrections arrays and prevents Studio JSON fallback leaks", () => {
+    const corrMsgs = buildCorrectionsMessages({
+      userText: "I goes to store",
+      targetLanguage: "en",
+      nativeLanguage: "en",
+      lowConfidenceWords: ["store"],
+    });
+    expect(corrMsgs[0].content).toContain("store");
+
+    const truncatedCorr = `{"corrections":[{"original":"I goes","corrected":"I go","explanation":"Use base form with I.","category":"grammar"},{"original":"to store","corrected":"to the sto`;
+    const recovered = normalizeCorrectionsResult(truncatedCorr);
+    expect(recovered.length).toBe(1);
+    expect(recovered[0]?.corrected).toBe("I go");
+
+    const badJson = `{"sentence":"我喝茶","pinyin":"wǒ hē chá","natural_translation":"I drink`;
+    const dissect = normalizeDissectResult(badJson, "我喝茶");
+    expect(looksLikeJsonPayload(dissect.natural_translation)).toBe(false);
+
+    const nuance = normalizeNuanceResult(`{"summary":"unfinished`, ["认识", "知道"]);
+    expect(looksLikeJsonPayload(nuance.summary)).toBe(false);
+
+    const compose = normalizeComposeResult(`{"grammar_feedback":"unfinished`, "我喝茶");
+    expect(looksLikeJsonPayload(compose.grammar_feedback)).toBe(false);
   });
 });

@@ -23,6 +23,8 @@ interface QueuedUtterance {
 export class OnDeviceTtsService {
   private queue: QueuedUtterance[] = [];
   private speaking = false;
+  private generation = 0;
+  private cancelActiveUtterance: (() => void) | null = null;
   private listeners = new Set<(speaking: boolean) => void>();
   private voiceCache = new Map<SpeakOnLangCode, string>();
 
@@ -87,12 +89,20 @@ export class OnDeviceTtsService {
       this.queue.push({ text: chunk, language, rate });
     }
     if (!this.speaking) {
-      void this.drain();
+      void this.drain(this.generation);
     }
   }
 
+  enqueue(text: string, options?: { language?: SpeakOnLangCode; rate?: number }): void {
+    this.speak(text, { ...options, interrupt: false });
+  }
+
   stop(): void {
+    this.generation += 1;
     this.queue = [];
+    const cancel = this.cancelActiveUtterance;
+    this.cancelActiveUtterance = null;
+    cancel?.();
     try {
       void Speech.stop();
     } catch {
@@ -101,24 +111,28 @@ export class OnDeviceTtsService {
     this.setSpeaking(false);
   }
 
-  private async drain(): Promise<void> {
-    if (this.speaking) return;
+  private async drain(gen: number): Promise<void> {
+    if (this.speaking || gen !== this.generation) return;
     this.setSpeaking(true);
     try {
-      while (this.queue.length > 0) {
+      while (this.queue.length > 0 && gen === this.generation) {
         const next = this.queue.shift();
         if (!next) continue;
-        await this.speakSingle(next);
+        await this.speakSingle(next, gen);
       }
     } finally {
-      this.setSpeaking(false);
+      if (gen === this.generation) {
+        this.setSpeaking(false);
+      }
     }
   }
 
-  private async speakSingle(item: QueuedUtterance): Promise<void> {
+  private async speakSingle(item: QueuedUtterance, gen: number): Promise<void> {
+    if (gen !== this.generation) return;
     if (Platform.OS !== "android" && !this.voiceCache.has(item.language)) {
       await this.checkVoiceReadiness();
     }
+    if (gen !== this.generation) return;
     const voice = resolveSpeechVoiceOption(Platform.OS, this.voiceCache.get(item.language));
     const bcp47 = BCP47_MAP[item.language];
 
@@ -129,8 +143,12 @@ export class OnDeviceTtsService {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (this.cancelActiveUtterance === done) {
+          this.cancelActiveUtterance = null;
+        }
         resolve();
       };
+      this.cancelActiveUtterance = done;
       const fallbackMs = Math.max(8_000, Math.min(45_000, item.text.length * 180));
       timer = setTimeout(done, fallbackMs);
 

@@ -7,6 +7,8 @@ import {
   type StrokeValidationResult,
   validateStrokeOrder,
 } from "@/lib/strokeMatcher";
+import { useTheme } from "@/theme/ThemeContext";
+import { RADII, getCardShadowStyle } from "@/theme/tokens";
 
 export type SkiaWritePracticeMode = "guided" | "ghost" | "blind";
 export type SkiaCanvasMode = "quiz" | "freehand";
@@ -18,6 +20,8 @@ export interface SkiaHanziCanvasProps {
   practiceMode: SkiaWritePracticeMode;
   size?: number;
   resetSignal?: number;
+  undoSignal?: number;
+  animateSignal?: number;
   onStrokeResult?: (result: StrokeValidationResult & { done: number; total: number }) => void;
   onCharacterComplete?: (stats: { mistakes: number; strokesCompleted: number; durationMs: number }) => void;
   onFreehandChange?: (strokes: StrokePolyline[]) => void;
@@ -36,7 +40,8 @@ function buildSkiaPath(poly: StrokePolyline, size: number) {
 
 /**
  * Interactive 60fps Skia Hanzi calligraphy canvas with Tianzige grid, guided/ghost/blank
- * stroke validation, freehand lookup collection, and tactile Haptics feedback.
+ * stroke validation, freehand lookup collection, tactile Haptics feedback, and Light/Dark
+ * rice-paper & inkstone theming.
  */
 export function SkiaHanziCanvas({
   char,
@@ -45,15 +50,21 @@ export function SkiaHanziCanvas({
   practiceMode,
   size = 280,
   resetSignal = 0,
+  undoSignal = 0,
+  animateSignal = 0,
   onStrokeResult,
   onCharacterComplete,
   onFreehandChange,
   onDrawStateChange,
 }: SkiaHanziCanvasProps) {
+  const { theme } = useTheme();
+  const canvasColors = theme.colors.canvas;
+
   const [completedStrokes, setCompletedStrokes] = useState<StrokePolyline[]>([]);
   const [freehandStrokes, setFreehandStrokes] = useState<StrokePolyline[]>([]);
   const [activeStroke, setActiveStroke] = useState<StrokePolyline>([]);
-  const [mistakes, setMistakes] = useState(0);
+  const [, setMistakes] = useState(0);
+  const [animateIdx, setAnimateIdx] = useState<number | null>(null);
 
   const startedAtRef = useRef<number>(Date.now());
   const activeStrokeRef = useRef<StrokePolyline>([]);
@@ -66,12 +77,38 @@ export function SkiaHanziCanvas({
     setFreehandStrokes([]);
     setActiveStroke([]);
     setMistakes(0);
+    setAnimateIdx(null);
     completedRef.current = [];
     freehandRef.current = [];
     activeStrokeRef.current = [];
     mistakesRef.current = 0;
     startedAtRef.current = Date.now();
   }, [char, canvasMode, practiceMode, resetSignal]);
+
+  useEffect(() => {
+    if (undoSignal <= 0 || canvasMode !== "freehand") return;
+    if (freehandRef.current.length === 0) return;
+    const trimmed = freehandRef.current.slice(0, -1);
+    freehandRef.current = trimmed;
+    setFreehandStrokes(trimmed);
+    propsRef.current.onFreehandChange?.(trimmed);
+  }, [canvasMode, undoSignal]);
+
+  useEffect(() => {
+    if (animateSignal <= 0 || targetMedians.length === 0) return;
+    let current = 0;
+    setAnimateIdx(0);
+    const timer = setInterval(() => {
+      current += 1;
+      if (current >= targetMedians.length) {
+        clearInterval(timer);
+        setAnimateIdx(null);
+      } else {
+        setAnimateIdx(current);
+      }
+    }, 520);
+    return () => clearInterval(timer);
+  }, [animateSignal, targetMedians.length]);
 
   const propsRef = useRef({
     targetMedians,
@@ -224,38 +261,65 @@ export function SkiaHanziCanvas({
     [freehandStrokes, size],
   );
 
+  const animatedHintPath = useMemo(() => {
+    if (animateIdx === null || animateIdx >= targetMedians.length) return null;
+    return buildSkiaPath(targetMedians[animateIdx], size);
+  }, [animateIdx, size, targetMedians]);
+
   const activePath = useMemo(() => buildSkiaPath(activeStroke, size), [activeStroke, size]);
 
   return (
-    <View style={[styles.frame, { width: size, height: size }]} {...panResponder.panHandlers}>
+    <View
+      style={[
+        styles.frame,
+        {
+          width: size,
+          height: size,
+          backgroundColor: canvasColors.bg,
+          borderColor: canvasColors.border,
+        },
+        getCardShadowStyle(theme),
+      ]}
+      {...panResponder.panHandlers}
+    >
       <Canvas style={{ width: size, height: size }}>
-        <Path path={gridPath} color="#1E293B" style="stroke" strokeWidth={1.2} />
+        <Path path={gridPath} color={canvasColors.grid} style="stroke" strokeWidth={1.25} />
         {guidePaths.map((gp, i) => (
           <Path
             key={`guide-${i}`}
             path={gp}
-            color={practiceMode === "ghost" ? "rgba(148,163,184,0.18)" : "rgba(148,163,184,0.34)"}
+            color={practiceMode === "ghost" ? canvasColors.ghost : canvasColors.guide}
             style="stroke"
             strokeWidth={practiceMode === "ghost" ? 10 : 12}
             strokeCap="round"
             strokeJoin="round"
           />
         ))}
-        {nextHintPath && (
+        {nextHintPath ? (
           <Path
             path={nextHintPath}
-            color="rgba(129,140,248,0.65)"
+            color={canvasColors.nextHint}
             style="stroke"
             strokeWidth={12}
             strokeCap="round"
             strokeJoin="round"
           />
-        )}
+        ) : null}
+        {animatedHintPath ? (
+          <Path
+            path={animatedHintPath}
+            color={canvasColors.animate}
+            style="stroke"
+            strokeWidth={14}
+            strokeCap="round"
+            strokeJoin="round"
+          />
+        ) : null}
         {completedPaths.map((cp, i) => (
           <Path
             key={`done-${i}`}
             path={cp}
-            color="#34D399"
+            color={canvasColors.completed}
             style="stroke"
             strokeWidth={13}
             strokeCap="round"
@@ -266,23 +330,23 @@ export function SkiaHanziCanvas({
           <Path
             key={`free-${i}`}
             path={fp}
-            color="#818CF8"
+            color={canvasColors.freehand}
             style="stroke"
             strokeWidth={11}
             strokeCap="round"
             strokeJoin="round"
           />
         ))}
-        {activeStroke.length > 1 && (
+        {activeStroke.length > 1 ? (
           <Path
             path={activePath}
-            color="#38BDF8"
+            color={canvasColors.active}
             style="stroke"
             strokeWidth={12}
             strokeCap="round"
             strokeJoin="round"
           />
-        )}
+        ) : null}
       </Canvas>
     </View>
   );
@@ -290,10 +354,8 @@ export function SkiaHanziCanvas({
 
 const styles = StyleSheet.create({
   frame: {
-    backgroundColor: "#050814",
-    borderColor: "#334155",
     borderWidth: 1.5,
-    borderRadius: 16,
+    borderRadius: RADII.xl,
     overflow: "hidden",
     alignSelf: "center",
   },

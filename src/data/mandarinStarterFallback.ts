@@ -1,5 +1,12 @@
 import { normalizeStrokes, resampleStroke, type StrokePolyline } from "@/lib/strokeMatcher";
 
+export interface OfflineCharEtymology {
+  type?: string;
+  hint?: string;
+  semantic?: string;
+  phonetic?: string;
+}
+
 export interface OfflineCharRecord {
   char: string;
   traditional: string;
@@ -9,6 +16,7 @@ export interface OfflineCharRecord {
   stroke_count: number;
   hsk_level: number;
   decomposition: string;
+  etymology?: OfflineCharEtymology;
   resampled_medians: StrokePolyline[];
 }
 
@@ -32,6 +40,31 @@ export interface OfflineNuanceRecord {
   summary_pt: string;
   register_notes_en: string;
   register_notes_pt: string;
+  examples?: { zh: string; pinyin: string; en: string; pt: string }[];
+}
+
+export interface OfflineRadicalRecord {
+  radical: string;
+  kangxi_number: number;
+  pinyin: string;
+  meaning_en: string;
+  meaning_pt: string;
+  stroke_count: number;
+  example_chars: string[];
+}
+
+export interface OfflinePhoneticContrast {
+  id: string;
+  pair: string;
+  example_a: string;
+  example_b: string;
+  tip_en: string;
+  tip_pt: string;
+}
+
+export interface OfflineWritingSystemData {
+  basic_strokes: { name: string; glyph: string; tip_en: string; tip_pt: string }[];
+  stroke_order_rules: { rule_en: string; rule_pt: string; example: string }[];
 }
 
 export interface OfflinePassageSentence {
@@ -78,6 +111,20 @@ export interface OfflineFoundationsData {
     example_zh: string;
     example_pinyin: string;
   }[];
+  phonetic_contrasts?: OfflinePhoneticContrast[];
+  writing_system?: OfflineWritingSystemData;
+  syntax_architecture?: {
+    principles?: {
+      id: string;
+      title_en: string;
+      title_pt?: string;
+      description_en: string;
+      description_pt?: string;
+      example_zh?: string;
+      example_pinyin?: string;
+      example_en?: string;
+    }[];
+  };
 }
 
 function makeMedians(raw: StrokePolyline[]): StrokePolyline[] {
@@ -153,6 +200,16 @@ export const STARTER_FALLBACK_FOUNDATIONS: OfflineFoundationsData = {
       explanation_en: "不 rises to bú before 4th tone syllables.",
       explanation_pt: "不 sobe para bú antes de sílabas no 4º tom.",
     },
+    {
+      id: "yi-sandhi",
+      title_en: "yī before Tones 1-3 -> yì / before Tone 4 -> yí",
+      title_pt: "yī antes de Tons 1-3 -> yì / antes de Tom 4 -> yí",
+      example_hanzi: "一杯 / 一个",
+      written_pinyin: "yī bēi / yī gè",
+      spoken_pinyin: "yì bēi / yí gè",
+      explanation_en: "一 changes tone before measure words unless used as ordinal 第.",
+      explanation_pt: "一 muda de tom antes de classificadores, exceto como ordinal 第.",
+    },
   ],
   syntax_notes: [
     {
@@ -162,6 +219,56 @@ export const STARTER_FALLBACK_FOUNDATIONS: OfflineFoundationsData = {
       example_pinyin: "Wǒ jīntiān zài jiā hē rè chá.",
     },
   ],
+  phonetic_contrasts: [
+    {
+      id: "zh-z",
+      pair: "zh vs z",
+      example_a: "zhīdào (知道)",
+      example_b: "zàijiàn (再见)",
+      tip_en: "Curl the tongue tip slightly back for zh; keep it flat behind upper teeth for z.",
+      tip_pt: "Curvar levemente a ponta da língua em zh; manter plana atrás dos dentes em z.",
+    },
+    {
+      id: "ch-c",
+      pair: "ch vs c",
+      example_a: "chīfàn (吃饭)",
+      example_b: "cài (菜)",
+      tip_en: "Both are aspirated; ch curls back while c bursts crisp 'ts'.",
+      tip_pt: "Ambos têm sopro de ar; ch é retroflexo e c soa como 'ts' forte.",
+    },
+    {
+      id: "j-q-x",
+      pair: "j / q / x vs zh / ch / sh",
+      example_a: "jiā (家) / qù (去)",
+      example_b: "chá (茶) / shū (书)",
+      tip_en: "Keep tongue blade pressed near hard palate for j/q/x with spread lips.",
+      tip_pt: "Pressione a lâmina da língua no palato em j/q/x com lábios estendidos.",
+    },
+    {
+      id: "u-umlaut",
+      pair: "u vs ü",
+      example_a: "lù (路 road)",
+      example_b: "lǜ (绿 green)",
+      tip_en: "Say 'ee' while rounding lips tight for ü.",
+      tip_pt: "Diga 'i' com os lábios bem arredondados como 'u' para ü.",
+    },
+  ],
+  writing_system: {
+    basic_strokes: [
+      { name: "Héng 横", glyph: "一", tip_en: "Left to right horizontal", tip_pt: "Horizontal da esquerda para a direita" },
+      { name: "Shù 竖", glyph: "丨", tip_en: "Top to bottom vertical", tip_pt: "Vertical de cima para baixo" },
+      { name: "Piě 撇", glyph: "丿", tip_en: "Sweeping down-left curve", tip_pt: "Curva descendente para a esquerda" },
+      { name: "Nà 捺", glyph: "㇏", tip_en: "Sweeping down-right foot", tip_pt: "Traço descendente para a direita" },
+      { name: "Diǎn 点", glyph: "丶", tip_en: "Short decisive dot", tip_pt: "Ponto curto e firme" },
+      { name: "Zhé 折", glyph: "乛", tip_en: "Continuous bend/hook", tip_pt: "Dobra contínua no mesmo traço" },
+    ],
+    stroke_order_rules: [
+      { rule_en: "Top before bottom", rule_pt: "Cima antes de baixo", example: "茶 (艹 then 余)" },
+      { rule_en: "Left before right", rule_pt: "Esquerda antes da direita", example: "好 (女 then 子)" },
+      { rule_en: "Horizontal before vertical", rule_pt: "Horizontal antes do vertical", example: "十 (一 then 丨)" },
+      { rule_en: "Outside before inside, close last", rule_pt: "Fora antes de dentro, fechar por último", example: "国" },
+    ],
+  },
 };
 
 export const STARTER_FALLBACK_CHARS: OfflineCharRecord[] = [
@@ -216,6 +323,12 @@ export const STARTER_FALLBACK_CHARS: OfflineCharRecord[] = [
     stroke_count: 9,
     hsk_level: 1,
     decomposition: "⿱艹余",
+    etymology: {
+      type: "ideophonetic",
+      semantic: "艹 (grass/plant)",
+      phonetic: "余 (yú)",
+      hint: "Plant leaves (艹) atop 余 indicating tea bush.",
+    },
     resampled_medians: makeMedians([
       [
         [0.18, 0.22],
@@ -276,11 +389,39 @@ export const STARTER_FALLBACK_NUANCES: OfflineNuanceRecord[] = [
     id: "renshi-zhidao-liaojie",
     hsk_level: 2,
     words: ["认识", "知道", "了解"],
-    summary_en: "认识 (know person), 知道 (know fact), 了解 (understand deeply).",
+    summary_en: "认识 (know person/familiarize), 知道 (know fact), 了解 (understand deeply).",
     summary_pt: "认识 (conhecer pessoa), 知道 (saber fato), 了解 (compreender a fundo).",
-    register_notes_en: "Use 认识 for people and 知道 for factual answers.",
-    register_notes_pt: "Use 认识 para pessoas e 知道 para fatos.",
+    register_notes_en: "Use 认识 for people/characters and 知道 for factual answers.",
+    register_notes_pt: "Use 认识 para pessoas/caracteres e 知道 para fatos.",
+    examples: [
+      { zh: "我认识他的老师。", pinyin: "Wǒ rènshi tā de lǎoshī.", en: "I know his teacher.", pt: "Eu conheço o professor dele." },
+      { zh: "我知道他今天很忙。", pinyin: "Wǒ zhīdào tā jīntiān hěn máng.", en: "I know he is busy today.", pt: "Eu sei que ele está ocupado hoje." },
+    ],
   },
+  {
+    id: "xiang-yao-xiangyao",
+    hsk_level: 1,
+    words: ["想", "要", "想要"],
+    summary_en: "想 (would like / miss / think), 要 (want / need / will), 想要 (desire something politely).",
+    summary_pt: "想 (gostaria / pensar), 要 (querer / precisar), 想要 (desejar algo com polidez).",
+    register_notes_en: "In restaurants, 我想要一杯茶 sounds softer than direct 我要一杯茶.",
+    register_notes_pt: "Em restaurantes, 我想要一杯茶 soa mais polido do que 我要一杯茶.",
+    examples: [
+      { zh: "我想喝一杯热茶。", pinyin: "Wǒ xiǎng hē yì bēi rè chá.", en: "I would like a cup of hot tea.", pt: "Eu gostaria de tomar uma xícara de chá quente." },
+      { zh: "我明天要去学校。", pinyin: "Wǒ míngtiān yào qù xuéxiào.", en: "I need/am going to school tomorrow.", pt: "Eu vou para a escola amanhã." },
+    ],
+  },
+];
+
+export const STARTER_FALLBACK_RADICALS: OfflineRadicalRecord[] = [
+  { radical: "人", kangxi_number: 9, pinyin: "rén", meaning_en: "person", meaning_pt: "pessoa", stroke_count: 2, example_chars: ["人", "他", "们", "你"] },
+  { radical: "十", kangxi_number: 24, pinyin: "shí", meaning_en: "ten / complete", meaning_pt: "dez / completo", stroke_count: 2, example_chars: ["十", "千", "午", "早"] },
+  { radical: "口", kangxi_number: 30, pinyin: "kǒu", meaning_en: "mouth / speech", meaning_pt: "boca / fala", stroke_count: 3, example_chars: ["口", "喝", "吃", "吗"] },
+  { radical: "艹", kangxi_number: 140, pinyin: "cǎo", meaning_en: "grass / plant", meaning_pt: "erva / planta", stroke_count: 3, example_chars: ["茶", "草", "花", "药"] },
+  { radical: "氵", kangxi_number: 85, pinyin: "shuǐ", meaning_en: "water / liquid", meaning_pt: "água / líquido", stroke_count: 3, example_chars: ["水", "汉", "海", "洗"] },
+  { radical: "木", kangxi_number: 75, pinyin: "mù", meaning_en: "wood / tree", meaning_pt: "madeira / árvore", stroke_count: 4, example_chars: ["木", "茶", "本", "机"] },
+  { radical: "心", kangxi_number: 61, pinyin: "xīn", meaning_en: "heart / mind", meaning_pt: "coração / mente", stroke_count: 4, example_chars: ["心", "想", "忙", "快"] },
+  { radical: "讠", kangxi_number: 149, pinyin: "yán", meaning_en: "speech / words", meaning_pt: "fala / palavra", stroke_count: 2, example_chars: ["说", "话", "请", "谢"] },
 ];
 
 export const STARTER_FALLBACK_PASSAGES: OfflinePassageRecord[] = [

@@ -261,8 +261,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (tier: ModelTierId) => {
       await modelManager.activateTier(tier);
       refreshModels();
+      if (db.getSettings().memory_mode === "resident") {
+        void orchestrator.warmupModels().catch(() => undefined);
+      }
     },
-    [modelManager, refreshModels],
+    [db, modelManager, orchestrator, refreshModels],
   );
 
   const setMemoryMode = useCallback(
@@ -335,6 +338,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const hasActiveStt = Boolean(
     installedModels.find((m) => m.kind === "stt" && (m.id === settings.active_stt_id || m.id in MODEL_ARTIFACTS)),
   );
+
+  useEffect(() => {
+    if (isReady && settings.memory_mode === "resident" && (hasActiveLlm || hasActiveStt)) {
+      void orchestrator.warmupModels().catch(() => undefined);
+    }
+  }, [isReady, hasActiveLlm, hasActiveStt, settings.memory_mode, orchestrator]);
 
   const value = useMemo<AppContextValue>(
     () => ({

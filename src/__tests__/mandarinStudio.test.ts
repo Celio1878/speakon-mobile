@@ -1,5 +1,11 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
+import {
+  applyToneSandhi,
+  computeOutOfLevelRatio,
+  parseIdsTree,
+  segmentMandarinOffline,
+} from "@/lib/mandarinLinguistics";
 import { nextPinyinFadeMode, shouldRevealPinyin } from "@/lib/pinyinFade";
 import {
   matchFreehandStrokes,
@@ -198,5 +204,60 @@ describe("MandarinOfflineStore (ts-fsrs + SQLite WAL + offline pack)", () => {
     expect(store.getCharacter("茶")?.definition).toBe("tea");
     expect(store.getStrokeIndex(2).some((c) => c.char === "茶")).toBe(true);
     expect(store.searchDictionary("tea")[0]?.simplified).toBe("喝茶");
+  });
+
+  it("computes deterministic Mandarin tone sandhi, IDS trees, coverage, and offline store helpers", () => {
+    const nihao = applyToneSandhi("你好");
+    expect(nihao.citationPinyin).toBe("nǐ hǎo");
+    expect(nihao.spokenPinyin).toBe("ní hǎo");
+    expect(nihao.hasSandhi).toBe(true);
+    expect(nihao.syllables[0]?.sandhiRule).toBe("third_tone_sandhi");
+
+    const bushi = applyToneSandhi("不是");
+    expect(bushi.citationPinyin).toBe("bù shì");
+    expect(bushi.spokenPinyin).toBe("bú shì");
+    expect(bushi.syllables[0]?.sandhiRule).toBe("bu_tone4_to_2");
+
+    const yibei = applyToneSandhi("一杯");
+    expect(yibei.spokenPinyin).toBe("yì bēi");
+    expect(yibei.syllables[0]?.sandhiRule).toBe("yi_tone123_to_4");
+
+    const yige = applyToneSandhi("一个");
+    expect(yige.spokenPinyin).toBe("yí gè");
+    expect(yige.syllables[0]?.sandhiRule).toBe("yi_tone4_to_2");
+
+    const tree = parseIdsTree("⿱艹余");
+    expect(tree?.operator).toBe("⿱");
+    expect(tree?.children.map((c) => c.symbol)).toEqual(["艹", "余"]);
+
+    const known = new Set(["我", "茶"]);
+    const segmented = segmentMandarinOffline("我喝茶", known);
+    expect(segmented.some((tok) => tok.text.includes("茶"))).toBe(true);
+    const cov = computeOutOfLevelRatio(["我", "喝", "茶"], known);
+    expect(cov.known_tokens).toBe(2);
+    expect(cov.unknown_tokens).toBe(1);
+
+    const userDb = createBunSqliteDriver();
+    new LocalSpeakOnDb(userDb);
+    const store = new MandarinOfflineStore(userDb);
+
+    expect(store.findCuratedNuancePair(["认识", "知道"])?.id).toBe("renshi-zhidao-liaojie");
+    expect(store.getRadicals().some((r) => r.radical === "艹")).toBe(true);
+    expect(store.buildRadicalTree("茶").root?.operator).toBe("⿱");
+
+    store.saveCachedAiResult("dissect:茶", "dissect", { sentence: "茶", pinyin: "chá" });
+    expect(store.getCachedAiResult<{ sentence: string }>("dissect:茶", "dissect")?.sentence).toBe("茶");
+
+    store.saveCachedAiResult("story:s1", "story", {
+      id: "s1",
+      hsk_level: 1,
+      topic: "tea",
+      title_zh: "喝茶",
+      title_en: "Tea",
+      title_pt: "Chá",
+      sentences: [{ simplified: "我喝茶。", traditional: "我喝茶。", pinyin: "Wǒ hē chá." }],
+    });
+    expect(store.listSavedStories().length).toBe(1);
+    expect(store.computeHskCoverage("茶十", 1).vocab_coverage_pct).toBe(100);
   });
 });
