@@ -11,6 +11,7 @@ export const pt = {
     save: "Salvar",
     loading: "Carregando...",
     ok: "OK",
+    done: "Concluir",
   },
   tabs: {
     talk: "Falar",

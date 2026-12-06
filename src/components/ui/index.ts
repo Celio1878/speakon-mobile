@@ -1,3 +1,4 @@
+export { AppKeyboardToolbar, type AppKeyboardToolbarProps } from "@/components/ui/AppKeyboardToolbar";
 export { Badge, type BadgeTone } from "@/components/ui/Badge";
 export { Button, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
 export { Card, type CardVariant } from "@/components/ui/Card";

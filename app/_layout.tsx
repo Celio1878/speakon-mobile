@@ -1,12 +1,19 @@
 import "@/i18n";
+import { Ionicons } from "@expo/vector-icons";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
+import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AppProvider } from "@/context/AppContext";
 import { ThemeProvider, useTheme } from "@/theme/ThemeContext";
+
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 function RootNavigator() {
   const { theme, isDark } = useTheme();
@@ -31,7 +38,7 @@ function RootNavigator() {
   };
 
   return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: c.bgCanvas }}>
+    <View style={{ flex: 1, backgroundColor: c.bgCanvas }}>
       <StatusBar style={isDark ? "light" : "dark"} />
       <Stack
         screenOptions={{
@@ -59,11 +66,12 @@ function RootNavigator() {
           />
         ))}
       </Stack>
-    </GestureHandlerRootView>
+    </View>
   );
 }
 
 export default function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts(Ionicons.font);
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -76,15 +84,29 @@ export default function RootLayout() {
       }),
   );
 
+  useEffect(() => {
+    if (fontsLoaded || fontError) {
+      void SplashScreen.hideAsync().catch(() => undefined);
+    }
+  }, [fontsLoaded, fontError]);
+
+  if (!fontsLoaded && !fontError) {
+    return null;
+  }
+
   return (
-    <SafeAreaProvider>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <AppProvider>
-            <RootNavigator />
-          </AppProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
-    </SafeAreaProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <KeyboardProvider>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider>
+              <AppProvider>
+                <RootNavigator />
+              </AppProvider>
+            </ThemeProvider>
+          </QueryClientProvider>
+        </KeyboardProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }

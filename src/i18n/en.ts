@@ -11,6 +11,7 @@ export const en = {
     save: "Save",
     loading: "Loading...",
     ok: "OK",
+    done: "Done",
   },
   tabs: {
     talk: "Talk",

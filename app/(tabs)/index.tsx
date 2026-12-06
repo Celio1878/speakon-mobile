@@ -12,7 +12,6 @@ import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } 
 import { useTranslation } from "react-i18next";
 import {
   Alert,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -21,6 +20,11 @@ import {
   TextInput,
   View,
 } from "react-native";
+import {
+  KeyboardAvoidingView,
+  KeyboardController,
+  useKeyboardState,
+} from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   Badge,
@@ -35,6 +39,7 @@ import { computePcmRms } from "@/engine/vadSession";
 import { formatDurationHuman, formatLatencyMs } from "@/lib/formatters";
 import { type PinyinDisplayMode } from "@/lib/languages";
 import { parsePinyinSyllables } from "@/lib/pinyin";
+import { resolveTalkDockVisibility } from "@/lib/uiLayout";
 import { useTheme } from "@/theme/ThemeContext";
 import { RADII, SPACING, TABULAR_NUMS, TYPOGRAPHY, getCardShadowStyle } from "@/theme/tokens";
 import type { MessageTurn, RoleplayPreset } from "@/types/domain";
@@ -91,7 +96,10 @@ export default function TalkWorkspaceScreen() {
   const studioRecorder = useStudioRecorder();
   const userPlayerRef = useRef<AudioPlayer | null>(null);
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const textInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const lastLevelUpdateRef = useRef(0);
+  const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardHeight = useKeyboardState((state) => state.height);
 
   const updateMicLevelThrottled = useCallback((lvl: number) => {
     const now = Date.now();
@@ -217,6 +225,16 @@ export default function TalkWorkspaceScreen() {
       });
     }
   }, [turns.length, pendingUserText, streamingReply]);
+
+  useEffect(() => {
+    if (!isKeyboardVisible) return;
+    if (turns.length > 0 || pendingUserText || streamingReply) {
+      const timer = setTimeout(() => {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      }, 120);
+      return () => clearTimeout(timer);
+    }
+  }, [isKeyboardVisible, turns.length, pendingUserText, streamingReply]);
 
   useEffect(() => {
     return () => {
@@ -616,15 +634,19 @@ export default function TalkWorkspaceScreen() {
     return { turnCount: userTurns.length, totalSec };
   }, [turns]);
 
-  const showComposer =
-    composerOpen || textDraft.trim().length > 0 || Boolean(practiceBanner);
+  const { showComposer, showVoiceOrbRow } = resolveTalkDockVisibility({
+    composerOpen,
+    isKeyboardVisible,
+  });
+  const hasDraft = textDraft.trim().length > 0;
   const showWaveform = isPttRecording || isHandsFree || shadowTurnId !== null;
   const lastSession = sessions[0] ?? null;
 
   return (
     <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: c.bgCanvas }]}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
+      automaticOffset
     >
       {/* Unified Compact Header */}
       <ScreenHeader
@@ -761,6 +783,7 @@ export default function TalkWorkspaceScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       >
         {turns.length === 0 && !pendingUserText && !streamingReply ? (
           <View style={styles.emptyWrap}>
@@ -1195,7 +1218,10 @@ export default function TalkWorkspaceScreen() {
             {
               backgroundColor: c.bgSurface,
               borderTopColor: c.borderSubtle,
-              paddingBottom: Math.max(SPACING.sm, insets.bottom > 0 ? 4 : SPACING.sm),
+              paddingBottom:
+                isKeyboardVisible && keyboardHeight > 0
+                  ? SPACING.sm
+                  : Math.max(SPACING.sm, insets.bottom),
             },
           ]}
         >
@@ -1219,93 +1245,122 @@ export default function TalkWorkspaceScreen() {
             </View>
           ) : null}
 
-          <View style={styles.orbDockRow}>
-            {/* Left: Hands-Free VAD toggle */}
-            <Pressable
-              disabled={busy || isPttRecording}
-              onPress={() => void handleToggleHandsFree()}
-              style={[
-                styles.sideDockBtn,
-                isHandsFree
-                  ? { backgroundColor: c.accentSoft, borderColor: c.accentBorder }
-                  : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
-                (busy || isPttRecording) && { opacity: 0.45 },
-              ]}
-            >
-              <Ionicons
-                name={isHandsFree ? "radio" : "radio-outline"}
-                size={16}
-                color={isHandsFree ? c.accentText : c.textPrimary}
-              />
-              <Text
-                style={[
-                  styles.sideDockText,
-                  { color: isHandsFree ? c.accentText : c.textPrimary },
-                ]}
-                numberOfLines={1}
-              >
-                {isHandsFree ? t("talk.handsFreeStop") : t("talk.handsFreeStart")}
-              </Text>
-            </Pressable>
-
-            {/* Center: Focal Mic Orb */}
-            <View style={styles.orbCenter}>
-              <VoiceOrbButton
-                recording={isPttRecording}
-                disabled={busy || isHandsFree}
-                onPress={() => void handleTogglePtt()}
-                accessibilityLabel={isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
-              />
-              <Text style={[styles.orbHint, { color: isPttRecording ? c.dangerText : c.textMuted }]}>
-                {isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
-              </Text>
-            </View>
-
-            {/* Right: Stop Audio (when speaking) OR Keyboard Composer toggle */}
-            {isAudioPlaying ? (
+          {showVoiceOrbRow ? (
+            <View style={styles.orbDockRow}>
+              {/* Left: Hands-Free VAD toggle */}
               <Pressable
-                onPress={handleStopAudio}
+                disabled={busy || isPttRecording}
+                onPress={() => void handleToggleHandsFree()}
                 style={[
                   styles.sideDockBtn,
-                  { backgroundColor: c.warmSoft, borderColor: c.warmBorder },
-                ]}
-              >
-                <Ionicons name="volume-mute-outline" size={16} color={c.warmText} />
-                <Text style={[styles.sideDockText, { color: c.warmText }]} numberOfLines={1}>
-                  {t("talk.bargeInStop")}
-                </Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                onPress={() => setComposerOpen((prev) => !prev)}
-                style={[
-                  styles.sideDockBtn,
-                  showComposer
+                  isHandsFree
                     ? { backgroundColor: c.accentSoft, borderColor: c.accentBorder }
                     : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
+                  (busy || isPttRecording) && { opacity: 0.45 },
                 ]}
               >
                 <Ionicons
-                  name={showComposer ? "chevron-down" : "chatbubble-ellipses-outline"}
+                  name={isHandsFree ? "radio" : "radio-outline"}
                   size={16}
-                  color={showComposer ? c.accentText : c.textPrimary}
+                  color={isHandsFree ? c.accentText : c.textPrimary}
                 />
                 <Text
                   style={[
                     styles.sideDockText,
-                    { color: showComposer ? c.accentText : c.textPrimary },
+                    { color: isHandsFree ? c.accentText : c.textPrimary },
                   ]}
                   numberOfLines={1}
                 >
-                  {showComposer ? t("talk.hideKeyboardBtn") : t("talk.typeBtn")}
+                  {isHandsFree ? t("talk.handsFreeStop") : t("talk.handsFreeStart")}
                 </Text>
               </Pressable>
-            )}
-          </View>
+
+              {/* Center: Focal Mic Orb */}
+              <View style={styles.orbCenter}>
+                <VoiceOrbButton
+                  recording={isPttRecording}
+                  disabled={busy || isHandsFree}
+                  onPress={() => void handleTogglePtt()}
+                  accessibilityLabel={isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
+                />
+                <Text style={[styles.orbHint, { color: isPttRecording ? c.dangerText : c.textMuted }]}>
+                  {isPttRecording ? t("talk.stopSendPtt") : t("talk.holdOrTapPtt")}
+                </Text>
+              </View>
+
+              {/* Right: Stop Audio (when speaking) OR Keyboard Composer toggle */}
+              {isAudioPlaying ? (
+                <Pressable
+                  onPress={handleStopAudio}
+                  style={[
+                    styles.sideDockBtn,
+                    { backgroundColor: c.warmSoft, borderColor: c.warmBorder },
+                  ]}
+                >
+                  <Ionicons name="volume-mute-outline" size={16} color={c.warmText} />
+                  <Text style={[styles.sideDockText, { color: c.warmText }]} numberOfLines={1}>
+                    {t("talk.bargeInStop")}
+                  </Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    if (composerOpen) {
+                      void KeyboardController.dismiss();
+                      setComposerOpen(false);
+                    } else {
+                      setComposerOpen(true);
+                      requestAnimationFrame(() => {
+                        textInputRef.current?.focus();
+                      });
+                    }
+                  }}
+                  style={[
+                    styles.sideDockBtn,
+                    showComposer || hasDraft
+                      ? { backgroundColor: c.accentSoft, borderColor: c.accentBorder }
+                      : { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
+                  ]}
+                >
+                  <Ionicons
+                    name={showComposer ? "chevron-down" : "chatbubble-ellipses-outline"}
+                    size={16}
+                    color={showComposer || hasDraft ? c.accentText : c.textPrimary}
+                  />
+                  <Text
+                    style={[
+                      styles.sideDockText,
+                      { color: showComposer || hasDraft ? c.accentText : c.textPrimary },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {showComposer ? t("talk.hideKeyboardBtn") : t("talk.typeBtn")}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          ) : null}
 
           {showComposer ? (
             <View style={styles.textRow}>
+              {isKeyboardVisible ? (
+                <Pressable
+                  onPress={() => {
+                    void KeyboardController.dismiss();
+                    setComposerOpen(false);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("talk.hideKeyboardBtn")}
+                  style={[
+                    styles.inlineVoiceBtn,
+                    { backgroundColor: c.accentSoft, borderColor: c.accentBorder },
+                  ]}
+                >
+                  <Ionicons name="mic-outline" size={18} color={c.accentText} />
+                </Pressable>
+              ) : null}
               <TextInput
+                ref={textInputRef}
                 style={[
                   styles.textInput,
                   {
@@ -1595,11 +1650,20 @@ const styles = StyleSheet.create({
   },
   textInput: {
     flex: 1,
+    minHeight: 40,
     borderWidth: 1,
     borderRadius: RADII.full,
     paddingHorizontal: 14,
     paddingVertical: 9,
-    fontSize: 14,
+    fontSize: 15,
+  },
+  inlineVoiceBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   sendOrbBtn: {
     width: 40,

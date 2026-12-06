@@ -4,6 +4,7 @@ import type { ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, View, type ColorValue } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { computeTabBarMetrics } from "@/lib/uiLayout";
 import { useTheme } from "@/theme/ThemeContext";
 import { RADII } from "@/theme/tokens";
 
@@ -16,6 +17,7 @@ function TabIcon({
   activeColor,
   inactiveColor,
   pillBg,
+  iconSize,
 }: {
   focused: boolean;
   activeName: IconName;
@@ -23,13 +25,15 @@ function TabIcon({
   activeColor: string;
   inactiveColor: string;
   pillBg: string;
+  iconSize: number;
 }) {
   return (
     <View style={[styles.iconPill, focused && { backgroundColor: pillBg }]}>
       <Ionicons
         name={focused ? activeName : inactiveName}
-        size={20}
+        size={iconSize}
         color={focused ? activeColor : inactiveColor}
+        style={styles.iconGlyph}
       />
     </View>
   );
@@ -40,6 +44,7 @@ export default function TabsLayout() {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const c = theme.colors;
+  const metrics = computeTabBarMetrics(insets.bottom);
 
   const renderIcon =
     (activeName: IconName, inactiveName: IconName) =>
@@ -51,6 +56,7 @@ export default function TabsLayout() {
         activeColor={c.accentText}
         inactiveColor={c.textMuted}
         pillBg={c.accentSoft}
+        iconSize={metrics.iconSize}
       />
     );
 
@@ -58,20 +64,32 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
+        tabBarHideOnKeyboard: true,
+        tabBarAllowFontScaling: false,
         tabBarStyle: {
           backgroundColor: c.bgSurface,
           borderTopColor: c.borderSubtle,
           borderTopWidth: 1,
-          height: 60 + Math.max(insets.bottom, 6),
-          paddingTop: 6,
-          paddingBottom: Math.max(insets.bottom, 8),
+          height: metrics.tabBarHeight,
+          paddingTop: metrics.paddingTop,
+          paddingBottom: metrics.bottomInset,
+        },
+        tabBarItemStyle: {
+          justifyContent: "center",
+        },
+        tabBarIconStyle: {
+          width: metrics.iconWidth,
+          height: metrics.iconHeight,
+          marginBottom: metrics.iconMarginBottom,
         },
         tabBarActiveTintColor: c.accentText,
         tabBarInactiveTintColor: c.textMuted,
         tabBarLabelStyle: {
-          fontSize: 11,
+          fontSize: metrics.labelFontSize,
+          lineHeight: metrics.labelLineHeight,
           fontWeight: "700",
-          marginTop: 2,
+          marginTop: 0,
+          includeFontPadding: false,
         },
       }}
     >
@@ -116,10 +134,15 @@ export default function TabsLayout() {
 
 const styles = StyleSheet.create({
   iconPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 4,
+    width: 52,
+    height: 30,
     borderRadius: RADII.full,
     alignItems: "center",
     justifyContent: "center",
+  },
+  iconGlyph: {
+    lineHeight: 22,
+    includeFontPadding: false,
+    textAlign: "center",
   },
 });

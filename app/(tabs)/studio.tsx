@@ -6,18 +6,20 @@ import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { FoundationsView } from "@/components/studio/FoundationsView";
 import { LabView } from "@/components/studio/LabView";
 import { ReadView } from "@/components/studio/ReadView";
 import { ReviewView } from "@/components/studio/ReviewView";
 import { WriteView } from "@/components/studio/WriteView";
-import { Badge, Button, Card, Chip, ScreenHeader } from "@/components/ui";
+import { AppKeyboardToolbar, Badge, Button, Card, Chip, ScreenHeader } from "@/components/ui";
 import { useApp } from "@/context/AppContext";
 import { nextPinyinFadeMode, type StudioPinyinFadeMode } from "@/lib/pinyinFade";
 import { useTheme } from "@/theme/ThemeContext";
@@ -231,11 +233,14 @@ export default function MandarinStudioScreen() {
       </View>
 
       {/* Scrollable Studio Workspace (Scroll locked during Skia calligraphy drawing) */}
-      <ScrollView
+      <KeyboardAwareScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
         scrollEnabled={!isDrawing}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        bottomOffset={64}
+        extraKeyboardSpace={44}
       >
         {showPackDrawer ? (
           <Card variant={packInfo ? "default" : "subtle"}>
@@ -367,7 +372,8 @@ export default function MandarinStudioScreen() {
             onSpeakText={handleSpeakText}
           />
         ) : null}
-      </ScrollView>
+      </KeyboardAwareScrollView>
+      <AppKeyboardToolbar />
     </View>
   );
 }

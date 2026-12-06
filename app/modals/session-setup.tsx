@@ -2,9 +2,11 @@ import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { KeyboardAwareScrollView, KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  AppKeyboardToolbar,
   Badge,
   Button,
   Card,
@@ -79,10 +81,13 @@ export default function SessionSetupSheetScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: c.bgSurfaceElevated }]}>
-      <ScrollView
+      <KeyboardAwareScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        bottomOffset={64}
+        extraKeyboardSpace={44}
       >
         <SheetHeader
           title={t("talk.newSessionBtn")}
@@ -190,6 +195,8 @@ export default function SessionSetupSheetScreen() {
               value={topic}
               onChangeText={setTopic}
               placeholder={t("talk.topicPlaceholder")}
+              returnKeyType="done"
+              onSubmitEditing={() => void KeyboardController.dismiss()}
             />
           ) : null}
         </Card>
@@ -226,7 +233,7 @@ export default function SessionSetupSheetScreen() {
             </Card>
           );
         })}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {/* Sticky Bottom CTA Footer */}
       <View
@@ -247,6 +254,7 @@ export default function SessionSetupSheetScreen() {
           onPress={handleCreateSession}
         />
       </View>
+      <AppKeyboardToolbar showArrows={false} />
     </View>
   );
 }
