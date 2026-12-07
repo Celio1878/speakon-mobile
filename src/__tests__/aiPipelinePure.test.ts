@@ -19,7 +19,9 @@ import {
   cleanWhisperTranscript,
   isEchoedTutorReply,
   isLikelySelfEcho,
+  isRepetitiveTutorReply,
   looksLikeJsonPayload,
+  pickVariedSafeFallback,
   sanitizeAssistantText,
 } from "@/engine/speechGuards";
 import {
@@ -216,5 +218,65 @@ describe("Pure On-Device AI Pipeline Helpers", () => {
 
     const compose = normalizeComposeResult(`{"grammar_feedback":"unfinished`, "我喝茶");
     expect(looksLikeJsonPayload(compose.grammar_feedback)).toBe(false);
+  });
+
+  it("detects cross-turn tutor repetition, rotates fallbacks, and preserves 8-turn style-aware history", () => {
+    const priorReplies = [
+      "That sounds great! What kind of music do you usually listen to when working?",
+      "Oh nice, jazz helps me focus too. Have you been to any concerts recently?",
+    ];
+
+    // Near-duplicate opener & overlap should flag repetition
+    expect(
+      isRepetitiveTutorReply(
+        "That sounds great! What kind of music do you usually like during work?",
+        priorReplies,
+      ),
+    ).toBe(true);
+
+    // Repeating trailing question with different opener also flags repetition
+    expect(
+      isRepetitiveTutorReply(
+        "I love acoustic playlists. Have you been to any concerts recently?",
+        priorReplies,
+      ),
+    ).toBe(true);
+
+    // Fresh natural follow-up passes cleanly
+    expect(
+      isRepetitiveTutorReply(
+        "Live saxophone in a small cafe hits differently on rainy evenings.",
+        priorReplies,
+      ),
+    ).toBe(false);
+
+    const fb1 = pickVariedSafeFallback("en", []);
+    const fb2 = pickVariedSafeFallback("en", [fb1]);
+    expect(fb1).not.toBe(fb2);
+
+    const history16 = Array.from({ length: 8 }, (_, idx) => [
+      { role: "user" as const, content: `Learner turn ${idx + 1}` },
+      { role: "assistant" as const, content: `Tutor reply ${idx + 1}` },
+    ]).flat();
+
+    const coachMsgs = buildConversationMessages({
+      userText: "Latest turn",
+      targetLanguage: "en",
+      cefrLevel: "B1",
+      style: "coach",
+      history: history16,
+    });
+    // system + 16 history messages + 1 current user = 18
+    expect(coachMsgs.length).toBe(18);
+    expect(coachMsgs[0].content).toContain("encouraging, perceptive tutor");
+
+    const immersiveMsgs = buildConversationMessages({
+      userText: "Un café por favor",
+      targetLanguage: "es",
+      cefrLevel: "A2",
+      style: "immersive",
+      roleplay: "Ordering at a cafe",
+    });
+    expect(immersiveMsgs[0].content).toContain("Stay strictly inside the roleplay character");
   });
 });

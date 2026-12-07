@@ -1,3 +1,5 @@
+import type { SpeakOnLangCode } from "@/lib/languages";
+
 const CJK_RE = /[\u4e00-\u9fff]/;
 
 const SHORT_CLIP_HALLUCINATIONS = new Set([
@@ -271,4 +273,130 @@ export function isEchoedTutorReply(userText: string, replyText: string): boolean
   const union = new Set([...setU, ...setR]).size;
   const jaccard = union > 0 ? intersection / union : 0;
   return jaccard >= 0.85;
+}
+
+function extractOpenerKey(text: string): string {
+  const norm = normalizeForComparison(text);
+  if (!norm) return "";
+  if (CJK_RE.test(norm)) {
+    const compact = norm.replace(/\s+/g, "");
+    const chars = Array.from(compact);
+    return chars.length >= 4 ? chars.slice(0, 6).join("") : "";
+  }
+  const words = norm.split(" ").filter(Boolean);
+  return words.length >= 3 ? words.slice(0, 4).join(" ") : "";
+}
+
+function extractTrailingQuestion(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.includes("?") && !trimmed.includes("？")) return "";
+  const clauses = trimmed.split(/[.!。！\n]+/).map((s) => s.trim()).filter(Boolean);
+  for (let i = clauses.length - 1; i >= 0; i -= 1) {
+    if (clauses[i].includes("?") || clauses[i].includes("？")) {
+      return normalizeForComparison(clauses[i]);
+    }
+  }
+  return "";
+}
+
+/**
+ * Detects when a candidate tutor reply repeats an earlier tutor turn in wording,
+ * opening phrase, or trailing question across recent turns.
+ */
+export function isRepetitiveTutorReply(
+  candidateReply: string,
+  recentTutorReplies: readonly string[],
+): boolean {
+  const candNorm = normalizeForComparison(candidateReply);
+  if (!candNorm || recentTutorReplies.length === 0) return false;
+
+  const candOpener = extractOpenerKey(candidateReply);
+  const candQuestion = extractTrailingQuestion(candidateReply);
+
+  for (const prior of recentTutorReplies.slice(-4)) {
+    const priorNorm = normalizeForComparison(prior);
+    if (!priorNorm) continue;
+    if (candNorm === priorNorm) return true;
+
+    const overlap = computeTokenOverlap(candidateReply, prior);
+    if (overlap >= 0.62) return true;
+
+    if (candOpener) {
+      const priorOpener = extractOpenerKey(prior);
+      if (priorOpener && candOpener === priorOpener && overlap >= 0.35) {
+        return true;
+      }
+    }
+
+    if (candQuestion && candQuestion.length >= 6) {
+      const priorQuestion = extractTrailingQuestion(prior);
+      if (priorQuestion && computeTokenOverlap(candQuestion, priorQuestion) >= 0.65) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+const VARIED_SAFE_FALLBACKS: Record<SpeakOnLangCode, readonly string[]> = {
+  en: [
+    "Go ahead, I'm listening—what happened next?",
+    "That's a fun angle. Tell me a bit more about how it went.",
+    "Fair enough! How do you usually feel about things like that?",
+    "Got it. What else stands out to you about it?",
+  ],
+  es: [
+    "Sigue adelante, te escucho. ¿Qué pasó después?",
+    "Buen punto. Cuéntame un poco más sobre esa experiencia.",
+    "Tiene sentido. ¿Qué fue lo que más te llamó la atención?",
+    "Claro, te entiendo. ¿Y cómo sueles manejar eso?",
+  ],
+  zh: [
+    "挺有意思的，后来怎么样了？",
+    "我明白了，你平时也经常这样做吗？",
+    "听起来不错！你觉得最特别的地方是什么？",
+    "有道理，你可以再多跟我说说细节吗？",
+  ],
+  pt: [
+    "Pode continuar, estou ouvindo. O que aconteceu depois?",
+    "Faz sentido! E como você costuma lidar com isso no dia a dia?",
+    "Boa observação. O que mais chamou sua atenção nisso?",
+    "Entendi. Me conta um pouco mais sobre essa parte.",
+  ],
+  de: [
+    "Erzähl ruhig weiter, ich höre zu. Wie ging es dann weiter?",
+    "Spannend! Wie gehst du normalerweise damit um?",
+    "Das klingt nachvollziehbar. Was hat dich dabei am meisten überrascht?",
+    "Alles klar. Magst du noch ein Detail dazu teilen?",
+  ],
+  it: [
+    "Vai pure avanti, ti ascolto. Cos'è successo dopo?",
+    "Interessante! Come ti trovi di solito in queste situazioni?",
+    "Ha senso. Qual è la parte che ti è piaciuta di più?",
+    "Capisco. Raccontami ancora un piccolo dettaglio.",
+  ],
+  fr: [
+    "Continue, je t'écoute. Qu'est-ce qui s'est passé ensuite ?",
+    "C'est un bon point. Comment tu gères ça d'habitude ?",
+    "Je vois ! Qu'est-ce qui t'a le plus marqué là-dedans ?",
+    "D'accord, raconte-moi un peu plus de détails.",
+  ],
+};
+
+/**
+ * Selects a natural localized fallback reply that has not appeared in recent tutor turns.
+ */
+export function pickVariedSafeFallback(
+  lang: SpeakOnLangCode,
+  recentTutorReplies: readonly string[] = [],
+): string {
+  const options = VARIED_SAFE_FALLBACKS[lang] ?? VARIED_SAFE_FALLBACKS.en;
+  const recentSet = new Set(recentTutorReplies.map((r) => normalizeForComparison(r)));
+  for (const candidate of options) {
+    if (!recentSet.has(normalizeForComparison(candidate))) {
+      return candidate;
+    }
+  }
+  return options[recentTutorReplies.length % options.length];
 }

@@ -1,13 +1,20 @@
 import { describe, expect, it } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { extractReadySentences, resolveSpeechVoiceOption, splitTtsChunks } from "@/engine/ttsPure";
+import {
+  extractReadySentences,
+  normalizeTextForSpeech,
+  rankOsVoicesForLanguage,
+  resolveSpeechVoiceOption,
+  splitTtsChunks,
+} from "@/engine/ttsPure";
 
 const MOBILE_ROOT = path.resolve(import.meta.dir, "../..");
 
 describe("OnDeviceTtsService Android & Guard Helpers", () => {
   it("omits explicit voice option on Android to avoid getVoices NPE while preserving iOS voices", () => {
     expect(resolveSpeechVoiceOption("android", "en-us-x-sfg-local")).toBeUndefined();
+    expect(resolveSpeechVoiceOption("android", "en-us-x-sfg-local", true)).toBe("en-us-x-sfg-local");
     expect(resolveSpeechVoiceOption("android", undefined)).toBeUndefined();
     expect(resolveSpeechVoiceOption("ios", "com.apple.voice.compact.en-US.Samantha")).toBe(
       "com.apple.voice.compact.en-US.Samantha",
@@ -53,5 +60,40 @@ describe("OnDeviceTtsService Android & Guard Helpers", () => {
         expect(src).not.toMatch(/<Modal\b/);
       }
     }
+  });
+
+  it("normalizes markdown/symbols for speech and ranks Enhanced/Neural OS voices first", () => {
+    expect(normalizeTextForSpeech("**Nice** work! coffee -> tea & cake...", "en")).toBe(
+      "Nice work! coffee, tea and cake,",
+    );
+    expect(normalizeTextForSpeech("学习 -> 练习 & 茶", "zh")).toBe("学习, 练习 和 茶");
+
+    const rankedIos = rankOsVoicesForLanguage(
+      [
+        {
+          identifier: "com.apple.voice.compact.en-US.Samantha",
+          name: "Samantha (Compact)",
+          quality: "Default",
+          language: "en-US",
+        },
+        {
+          identifier: "com.apple.voice.enhanced.en-US.Ava",
+          name: "Ava (Enhanced)",
+          quality: "Enhanced",
+          language: "en-US",
+        },
+        {
+          identifier: "com.apple.ttsbundle.Daniel-compact",
+          name: "Daniel",
+          quality: "Default",
+          language: "en-GB",
+        },
+      ],
+      "en",
+      "ios",
+    );
+    expect(rankedIos[0]?.identifier).toBe("com.apple.voice.enhanced.en-US.Ava");
+    expect(rankedIos[0]?.isEnhanced).toBe(true);
+    expect(rankedIos[rankedIos.length - 1]?.identifier).toBe("com.apple.ttsbundle.Daniel-compact");
   });
 });

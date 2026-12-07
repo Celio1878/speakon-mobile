@@ -7,13 +7,20 @@ import {
   pcmBytesDurationSec,
 } from "@/audio/wavEncoder";
 
+import {
+  SILERO_CONTINUE_THRESHOLD,
+  SILERO_ENTRY_THRESHOLD,
+  type VadPatiencePreset,
+  computeEffectiveSilenceMs,
+  computeSilenceProgress,
+} from "@/engine/vadPure";
+
 function toNativePath(fileUri: string): string {
   return fileUri.startsWith("file://") ? fileUri.slice(7) : fileUri;
 }
 
-const PRE_ROLL_MAX_FRAMES = 8;
-const SILENCE_COMMIT_MS = 550;
-const MIN_UTTERANCE_SAMPLES = 4800; // 300ms @ 16kHz
+const PRE_ROLL_MAX_FRAMES = 12;
+const MIN_UTTERANCE_SAMPLES = 6400; // 400ms @ 16kHz
 const VAD_WINDOW_SAMPLES = 4096; // 256ms analysis window @ 16kHz
 const MAX_UTTERANCE_SAMPLES = 16000 * 20; // 20s hard cap
 
@@ -54,13 +61,14 @@ export interface VadSessionCallbacks {
   onSpeechStart?: () => void;
   onUtteranceReady: (utterance: VadUtterancePayload) => void;
   onStateLabel?: (status: "listening" | "speaking" | "paused") => void;
+  onSilenceProgress?: (progress: number, remainingMs: number) => void;
   onLevel?: (level: number) => void;
   onError?: (message: string) => void;
 }
 
 /**
  * Half-duplex 16 kHz PCM Voice Activity Detection session using Silero VAD (`whisper.rn`)
- * with bounded pre-roll, 550ms silence commit, 20s safety cap, and in-memory PCM handoff.
+ * with adaptive learner patience, hysteresis, 20s safety cap, and manual Send Now commit.
  */
 export class OnDeviceVadSession {
   private vadCtx: WhisperVadContext | null = null;
@@ -68,7 +76,9 @@ export class OnDeviceVadSession {
   private active = false;
   private muted = false;
   private muteUntilTs = 0;
+  private patience: VadPatiencePreset = "natural";
   private inSpeech = false;
+  private speechStartedAt = 0;
   private lastSpeechAt = 0;
   private preRoll: Int16Array[] = [];
   private speechChunks: Int16Array[] = [];
@@ -125,23 +135,38 @@ export class OnDeviceVadSession {
     }
   }
 
+  setPatience(preset: VadPatiencePreset): void {
+    this.patience = preset;
+  }
+
   private resetBuffers(): void {
     this.inSpeech = false;
+    this.speechStartedAt = 0;
     this.lastSpeechAt = 0;
     this.preRoll = [];
     this.speechChunks = [];
     this.speechSampleCount = 0;
     this.pendingAnalysis = [];
     this.pendingSampleCount = 0;
+    this.callbacks?.onSilenceProgress?.(0, 0);
   }
 
-  start(callbacks: VadSessionCallbacks): void {
+  start(callbacks: VadSessionCallbacks, patience: VadPatiencePreset = "natural"): void {
     this.callbacks = callbacks;
+    this.patience = patience;
     this.active = true;
     this.muted = false;
     this.muteUntilTs = 0;
     this.resetBuffers();
     this.callbacks.onStateLabel?.("listening");
+  }
+
+  forceCommit(): boolean {
+    if (!this.active || !this.inSpeech || this.speechSampleCount < MIN_UTTERANCE_SAMPLES) {
+      return false;
+    }
+    this.commitCurrentUtterance();
+    return true;
   }
 
   stop(): void {
@@ -194,9 +219,12 @@ export class OnDeviceVadSession {
 
   private commitCurrentUtterance(): void {
     this.inSpeech = false;
+    this.speechStartedAt = 0;
+    this.lastSpeechAt = 0;
     const merged = concatInt16Chunks(this.speechChunks);
     this.speechChunks = [];
     this.speechSampleCount = 0;
+    this.callbacks?.onSilenceProgress?.(0, 0);
     this.callbacks?.onStateLabel?.("listening");
     if (merged.length >= MIN_UTTERANCE_SAMPLES) {
       const durationSec = pcmBytesDurationSec(merged.byteLength, 16000);
@@ -224,6 +252,7 @@ export class OnDeviceVadSession {
     this.analyzing = true;
     try {
       let hasSpeech = false;
+      const threshold = this.inSpeech ? SILERO_CONTINUE_THRESHOLD : SILERO_ENTRY_THRESHOLD;
       if (this.vadCtx) {
         const copy = new Uint8Array(
           windowPcm.buffer,
@@ -231,21 +260,23 @@ export class OnDeviceVadSession {
           windowPcm.byteLength,
         ).slice();
         const segs = await this.vadCtx.detectSpeechData(copy.buffer, {
-          threshold: 0.5,
+          threshold,
           minSpeechDurationMs: 120,
           minSilenceDurationMs: 100,
         });
         hasSpeech = segs.length > 0;
       } else {
-        hasSpeech = rmsLevel(windowPcm) >= 0.02;
+        hasSpeech = rmsLevel(windowPcm) >= (this.inSpeech ? 0.015 : 0.02);
       }
 
       if (!this.active || this.muted || Date.now() < this.muteUntilTs) return;
       const now = Date.now();
       if (hasSpeech) {
         this.lastSpeechAt = now;
+        this.callbacks?.onSilenceProgress?.(0, 0);
         if (!this.inSpeech) {
           this.inSpeech = true;
+          this.speechStartedAt = now;
           this.speechChunks = [...this.preRoll];
           this.speechSampleCount = this.speechChunks.reduce((sum, c) => sum + c.length, 0);
           this.preRoll = [];
@@ -254,8 +285,18 @@ export class OnDeviceVadSession {
         } else if (this.speechSampleCount >= MAX_UTTERANCE_SAMPLES) {
           this.commitCurrentUtterance();
         }
-      } else if (this.inSpeech && now - this.lastSpeechAt >= SILENCE_COMMIT_MS) {
-        this.commitCurrentUtterance();
+      } else if (this.inSpeech) {
+        const spokenDurationMs = Math.max(0, this.lastSpeechAt - this.speechStartedAt);
+        const targetSilenceMs = computeEffectiveSilenceMs(this.patience, spokenDurationMs);
+        const silenceElapsed = now - this.lastSpeechAt;
+        if (silenceElapsed >= targetSilenceMs) {
+          this.commitCurrentUtterance();
+        } else if (silenceElapsed >= 250) {
+          this.callbacks?.onSilenceProgress?.(
+            computeSilenceProgress(silenceElapsed, targetSilenceMs),
+            Math.max(0, targetSilenceMs - silenceElapsed),
+          );
+        }
       }
     } catch (err) {
       this.callbacks?.onError?.(err instanceof Error ? err.message : "VAD processing failed");

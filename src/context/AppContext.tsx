@@ -2,12 +2,18 @@ import * as Device from "expo-device";
 import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { NeuralTtsEngine } from "@/engine/neuralTtsEngine";
 import { OnDeviceTtsService } from "@/engine/ttsService";
 import { OnDeviceTurnOrchestrator } from "@/engine/turnOrchestrator";
 import { i18n } from "@/i18n";
+import type { SpeakOnLangCode } from "@/lib/languages";
 import { MODEL_ARTIFACTS, recommendTierForMemory } from "@/models/catalog";
 import { pickSingleFileSafely } from "@/models/filePicker";
 import { INITIAL_DOWNLOAD_STATE, ModelManager } from "@/models/modelManager";
+import {
+  INITIAL_VOICE_DOWNLOAD_STATE,
+  VoicePackManager,
+} from "@/models/voicePackManager";
 import {
   downloadAndInstallPublicMandarinPack,
   fetchPublicPackManifest,
@@ -20,12 +26,15 @@ import { LocalSpeakOnDb, createExpoSqliteDriver } from "@/storage/sqliteCache";
 import type {
   DownloadProgressState,
   InstalledModelState,
+  InstalledVoicePackState,
   LocalAnalyticsSnapshot,
   LocalProfile,
   ModelTierId,
   RuntimeMemoryMode,
   SessionSummary,
   UserSettings,
+  VoiceDownloadProgressState,
+  VoicePreference,
 } from "@/types/domain";
 
 interface AppContextValue {
@@ -61,6 +70,13 @@ interface AppContextValue {
   deleteModelTier: (tier: ModelTierId) => Promise<void>;
   activateTier: (tier: ModelTierId) => Promise<void>;
   setMemoryMode: (mode: RuntimeMemoryMode) => void;
+  neuralTtsSupported: boolean;
+  installedVoicePacks: InstalledVoicePackState[];
+  voiceDownloadProgress: VoiceDownloadProgressState;
+  downloadVoicePack: (packId: string) => Promise<void>;
+  deleteVoicePack: (packId: string) => Promise<void>;
+  cancelVoiceDownload: () => void;
+  setVoicePreference: (lang: SpeakOnLangCode, pref: VoicePreference | null) => void;
   packInfo: MandarinPackManifestInfo | null;
   refreshMandarinState: () => void;
   downloadMandarinPack: (tier: "starter" | "full") => Promise<MandarinPackManifestInfo>;
@@ -81,7 +97,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [db] = useState(() => new LocalSpeakOnDb(userDb));
   const [mandarinStore] = useState(() => new MandarinOfflineStore(userDb, openOfflinePackDriver()));
   const [modelManager] = useState(() => new ModelManager(db));
-  const [tts] = useState(() => new OnDeviceTtsService());
+  const [neuralEngine] = useState(() => new NeuralTtsEngine());
+  const [voicePackManager] = useState(() => {
+    const mgr = new VoicePackManager(db);
+    mgr.registerDeleteHook((packId) => neuralEngine.unloadIfMatching(packId));
+    return mgr;
+  });
+  const [tts] = useState(
+    () =>
+      new OnDeviceTtsService({
+        neuralEngine,
+        voicePackManager,
+        getVoicePreference: (lang) => db.getSettings().voice_preferences[lang],
+      }),
+  );
 
   const deviceRamBytes = Device.totalMemory ?? null;
   const hwRecommendation = useMemo(() => recommendTierForMemory(deviceRamBytes), [deviceRamBytes]);
@@ -104,6 +133,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [analytics, setAnalytics] = useState<LocalAnalyticsSnapshot>(() => db.computeAnalyticsSnapshot());
   const [installedModels, setInstalledModels] = useState<InstalledModelState[]>(() => modelManager.listInstalled());
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressState>(INITIAL_DOWNLOAD_STATE);
+  const [installedVoicePacks, setInstalledVoicePacks] = useState<InstalledVoicePackState[]>(() =>
+    voicePackManager.listInstalled(),
+  );
+  const [voiceDownloadProgress, setVoiceDownloadProgress] = useState<VoiceDownloadProgressState>(
+    INITIAL_VOICE_DOWNLOAD_STATE,
+  );
   const [packInfo, setPackInfo] = useState<MandarinPackManifestInfo | null>(() => mandarinStore.getPackInfo());
   const [useEarpiece, setUseEarpiece] = useState(false);
   const [appLanguage, setAppLanguageState] = useState<"en" | "pt">("en");
@@ -167,6 +202,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await modelManager.scanPreloadedModels().catch(() => []);
       if (mounted) {
         setInstalledModels(modelManager.listInstalled());
+        setInstalledVoicePacks(voicePackManager.listInstalled());
         setSessions(db.listSessions());
         setAnalytics(db.computeAnalyticsSnapshot());
         setPackInfo(mandarinStore.getPackInfo());
@@ -275,6 +311,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [updateSettings],
   );
 
+  const neuralTtsSupported = useMemo(() => neuralEngine.isNativeSupported(), [neuralEngine]);
+
+  const downloadVoicePack = useCallback(
+    async (packId: string) => {
+      try {
+        const next = await voicePackManager.downloadPack(packId, (state) => {
+          setVoiceDownloadProgress(state);
+        });
+        setInstalledVoicePacks(next);
+      } catch (err) {
+        setVoiceDownloadProgress({
+          ...INITIAL_VOICE_DOWNLOAD_STATE,
+          phase: "error",
+          errorMessage: err instanceof Error ? err.message : "Voice download failed",
+        });
+        throw err;
+      }
+    },
+    [voicePackManager],
+  );
+
+  const deleteVoicePack = useCallback(
+    async (packId: string) => {
+      await voicePackManager.deletePack(packId);
+      setInstalledVoicePacks(voicePackManager.listInstalled());
+      const currentPrefs = { ...db.getSettings().voice_preferences };
+      let changed = false;
+      for (const [langKey, pref] of Object.entries(currentPrefs)) {
+        if (pref?.packId === packId) {
+          delete currentPrefs[langKey as SpeakOnLangCode];
+          changed = true;
+        }
+      }
+      if (changed) {
+        updateSettings({ voice_preferences: currentPrefs });
+      }
+    },
+    [db, updateSettings, voicePackManager],
+  );
+
+  const cancelVoiceDownload = useCallback(() => {
+    voicePackManager.cancelDownload();
+    setVoiceDownloadProgress(INITIAL_VOICE_DOWNLOAD_STATE);
+  }, [voicePackManager]);
+
+  const setVoicePreference = useCallback(
+    (lang: SpeakOnLangCode, pref: VoicePreference | null) => {
+      const nextPrefs = { ...db.getSettings().voice_preferences };
+      if (!pref) {
+        delete nextPrefs[lang];
+      } else {
+        nextPrefs[lang] = pref;
+      }
+      updateSettings({ voice_preferences: nextPrefs });
+    },
+    [db, updateSettings],
+  );
+
   const downloadMandarinPack = useCallback(
     async (tier: "starter" | "full") => {
       const manifest = await fetchPublicPackManifest();
@@ -379,6 +473,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteModelTier,
       activateTier,
       setMemoryMode,
+      neuralTtsSupported,
+      installedVoicePacks,
+      voiceDownloadProgress,
+      downloadVoicePack,
+      deleteVoicePack,
+      cancelVoiceDownload,
+      setVoicePreference,
       packInfo,
       refreshMandarinState,
       downloadMandarinPack,
@@ -424,6 +525,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteModelTier,
       activateTier,
       setMemoryMode,
+      neuralTtsSupported,
+      installedVoicePacks,
+      voiceDownloadProgress,
+      downloadVoicePack,
+      deleteVoicePack,
+      cancelVoiceDownload,
+      setVoicePreference,
       packInfo,
       refreshMandarinState,
       downloadMandarinPack,

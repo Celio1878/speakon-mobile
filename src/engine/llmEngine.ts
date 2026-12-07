@@ -24,11 +24,14 @@ import {
   normalizeNuanceResult,
   normalizeStoryResult,
   normalizeTutorReply,
+  type ConversationStyle,
   type PromptChatMessage,
 } from "@/engine/prompts";
 import {
   isEchoedTutorReply,
+  isRepetitiveTutorReply,
   looksLikeJsonPayload,
+  pickVariedSafeFallback,
   sanitizeAssistantText,
 } from "@/engine/speechGuards";
 import { extractReadySentences } from "@/engine/ttsPure";
@@ -44,16 +47,6 @@ import type {
 function toNativePath(fileUri: string): string {
   return fileUri.startsWith("file://") ? fileUri.slice(7) : fileUri;
 }
-
-const LOCALIZED_SAFE_FALLBACKS: Record<SpeakOnLangCode, string> = {
-  en: "Interesting! Tell me a little more about that.",
-  es: "¡Qué interesante! Cuéntame un poco más sobre eso.",
-  zh: "很有意思！你能再多说一点吗？",
-  pt: "Que interessante! Me conte um pouco mais sobre isso.",
-  de: "Interessant! Erzähl mir ein bisschen mehr darüber.",
-  it: "Interessante! Raccontami qualcosa in più.",
-  fr: "Intéressant ! Dis-m'en un peu plus à ce sujet.",
-};
 
 const TUTOR_STOP_WORDS = [
   "\n\n",
@@ -117,7 +110,7 @@ export class OnDeviceLlmEngine {
       }
       this.ctx = await initLlama({
         model: cleanPath,
-        n_ctx: 1536,
+        n_ctx: 2048,
         n_batch: 256,
         n_threads: effectiveThreads,
         n_gpu_layers: Platform.OS === "ios" ? 99 : 0,
@@ -202,6 +195,8 @@ export class OnDeviceLlmEngine {
       topic?: string;
       roleplay?: string | null;
       openingLine?: string | null;
+      style?: ConversationStyle;
+      recentTutorReplies?: string[];
       history?: PromptChatMessage[];
     },
     callbacks?: {
@@ -223,6 +218,7 @@ export class OnDeviceLlmEngine {
         topic: params.topic,
         roleplay: params.roleplay,
         openingLine: params.openingLine,
+        style: params.style,
         history: params.history,
       });
 
@@ -232,6 +228,7 @@ export class OnDeviceLlmEngine {
       let sentenceBuffer = "";
       let sentencesEmitted = 0;
       let suppressedByJson = false;
+      const recentReplies = params.recentTutorReplies ?? [];
 
       const handleToken = (data: TokenData) => {
         if (typeof data.content === "string") {
@@ -276,23 +273,31 @@ export class OnDeviceLlmEngine {
         sentenceBuffer = remainder;
         for (const s of sentences) {
           const cleanSentence = sanitizeAssistantText(s);
-          if (cleanSentence && !looksLikeJsonPayload(cleanSentence)) {
-            sentencesEmitted += 1;
-            callbacks?.onSentenceReady?.(cleanSentence);
+          if (!cleanSentence || looksLikeJsonPayload(cleanSentence)) continue;
+          if (
+            sentencesEmitted === 0 &&
+            (isEchoedTutorReply(params.userText, cleanSentence) ||
+              isRepetitiveTutorReply(cleanSentence, recentReplies))
+          ) {
+            continue;
           }
+          sentencesEmitted += 1;
+          callbacks?.onSentenceReady?.(cleanSentence);
         }
       };
 
       const res = await this.ctx.completion(
         {
           messages,
-          n_predict: 90,
-          temperature: 0.65,
-          top_p: 0.9,
-          min_p: 0.05,
-          penalty_repeat: 1.15,
-          penalty_last_n: 64,
-          dry_multiplier: 0.5,
+          n_predict: 120,
+          temperature: 0.78,
+          top_p: 0.92,
+          min_p: 0.06,
+          penalty_repeat: 1.18,
+          penalty_last_n: 256,
+          penalty_present: 0.35,
+          penalty_freq: 0.25,
+          dry_multiplier: 0.65,
           enable_thinking: false,
           reasoning_format: "none",
           stop: TUTOR_STOP_WORDS,
@@ -304,28 +309,36 @@ export class OnDeviceLlmEngine {
         res.content?.trim() || res.text?.trim() || visibleSoFar,
       );
 
-      // Anti-echo retry guard (only if nothing was spoken yet or reply is empty).
-      if (
-        (!finalReply || isEchoedTutorReply(params.userText, finalReply)) &&
-        sentencesEmitted === 0
-      ) {
+      const echoedOrRepeated =
+        !finalReply ||
+        isEchoedTutorReply(params.userText, finalReply) ||
+        isRepetitiveTutorReply(finalReply, recentReplies);
+
+      // Anti-echo & cross-turn anti-repetition retry guard (only if nothing was spoken yet).
+      if (echoedOrRepeated && sentencesEmitted === 0) {
         await this.ctx.clearCache(false).catch(() => undefined);
+        const avoidSnippet = finalReply ? finalReply.slice(0, 48) : "";
+        const retryHint = avoidSnippet
+          ? `(Take a fresh conversational angle with a completely different opening from "${avoidSnippet}". Do not repeat prior phrases or my words.)`
+          : "(Respond with a fresh reaction and perspective; do not repeat prior phrasing or my words.)";
         const retryMessages: PromptChatMessage[] = [
           ...messages.slice(0, -1),
           {
             role: "user",
-            content: `${messages[messages.length - 1]?.content ?? params.userText}\n(Respond with a new reply and question; do not repeat my words.)`,
+            content: `${messages[messages.length - 1]?.content ?? params.userText}\n${retryHint}`,
           },
         ];
         const retryRes = await this.ctx.completion({
           messages: retryMessages,
-          n_predict: 70,
-          temperature: 0.75,
-          top_p: 0.9,
-          min_p: 0.05,
+          n_predict: 110,
+          temperature: 0.88,
+          top_p: 0.93,
+          min_p: 0.06,
           penalty_repeat: 1.25,
-          penalty_last_n: 64,
-          dry_multiplier: 0.7,
+          penalty_last_n: 256,
+          penalty_present: 0.55,
+          penalty_freq: 0.35,
+          dry_multiplier: 0.75,
           enable_thinking: false,
           reasoning_format: "none",
           stop: TUTOR_STOP_WORDS,
@@ -333,13 +346,17 @@ export class OnDeviceLlmEngine {
         const retried = sanitizeAssistantText(
           retryRes.content?.trim() || retryRes.text?.trim() || "",
         );
-        if (retried && !isEchoedTutorReply(params.userText, retried)) {
+        if (
+          retried &&
+          !isEchoedTutorReply(params.userText, retried) &&
+          !isRepetitiveTutorReply(retried, recentReplies)
+        ) {
           finalReply = retried;
         }
       }
 
       if (!finalReply) {
-        finalReply = LOCALIZED_SAFE_FALLBACKS[params.targetLanguage] ?? LOCALIZED_SAFE_FALLBACKS.en;
+        finalReply = pickVariedSafeFallback(params.targetLanguage, recentReplies);
       }
 
       callbacks?.onPartialText?.(finalReply);

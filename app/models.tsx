@@ -13,6 +13,7 @@ import {
   getTierInstallSummary,
 } from "@/models/catalog";
 import { getAvailableStorageBytes } from "@/models/modelManager";
+import { VOICE_PACKS, VOICE_PACK_ORDER } from "@/models/voiceCatalog";
 import { useTheme } from "@/theme/ThemeContext";
 import { RADII, SPACING, TABULAR_NUMS, TYPOGRAPHY } from "@/theme/tokens";
 import type { ModelTierId } from "@/types/domain";
@@ -53,6 +54,13 @@ export default function ModelsManagerScreen() {
     deleteModelTier,
     activateTier,
     setMemoryMode,
+    neuralTtsSupported,
+    installedVoicePacks,
+    voiceDownloadProgress,
+    downloadVoicePack,
+    deleteVoicePack,
+    cancelVoiceDownload,
+    setVoicePreference,
     tts,
   } = useApp();
 
@@ -161,6 +169,29 @@ export default function ModelsManagerScreen() {
     const count = await scanPreloadedModels();
     Alert.alert(t("models.title"), t("models.scanResultAlert", { count }));
   };
+
+  const handleDownloadVoicePack = async (packId: string) => {
+    try {
+      await downloadVoicePack(packId);
+    } catch (err) {
+      Alert.alert(t("models.title"), err instanceof Error ? err.message : "Voice download error");
+    }
+  };
+
+  const installedVoiceSet = new Set(installedVoicePacks.map((p) => p.id));
+  const isDownloadingVoice =
+    voiceDownloadProgress.phase === "downloading" ||
+    voiceDownloadProgress.phase === "verifying" ||
+    voiceDownloadProgress.phase === "extracting";
+  const voicePct =
+    voiceDownloadProgress.phase === "extracting"
+      ? voiceDownloadProgress.extractPercent
+      : voiceDownloadProgress.bytesTotal > 0
+        ? Math.min(
+            100,
+            Math.round((voiceDownloadProgress.bytesWritten / voiceDownloadProgress.bytesTotal) * 100),
+          )
+        : 0;
 
   return (
     <ScrollView
@@ -473,7 +504,157 @@ export default function ModelsManagerScreen() {
         </View>
       </Card>
 
-      {/* OS Voice Pack Readiness */}
+      {/* Natural Offline Voices (Sherpa-ONNX Neural Packs + Ranked OS Fallback) */}
+      <Card>
+        <View style={styles.rowBetween}>
+          <Text style={[TYPOGRAPHY.section, { color: c.textPrimary, flex: 1 }]}>
+            {t("models.neuralVoicesTitle")}
+          </Text>
+          <Badge
+            tone={installedVoiceSet.size > 0 ? "success" : "neutral"}
+            label={`${installedVoiceSet.size}/${VOICE_PACK_ORDER.length}`}
+          />
+        </View>
+        <Text style={[TYPOGRAPHY.caption, { color: c.textSecondary }]}>
+          {t("models.neuralVoicesDesc")}
+        </Text>
+
+        {!neuralTtsSupported ? (
+          <View
+            style={[
+              styles.artifactBox,
+              { backgroundColor: c.warmSoft, borderColor: c.warmBorder },
+            ]}
+          >
+            <Text style={[TYPOGRAPHY.caption, { color: c.warmText }]}>
+              {t("models.neuralNeedsBuildNote")}
+            </Text>
+          </View>
+        ) : null}
+
+        {isDownloadingVoice ? (
+          <View
+            style={[
+              styles.artifactBox,
+              { backgroundColor: c.accentSoft, borderColor: c.accentBorder },
+            ]}
+          >
+            <View style={styles.rowBetween}>
+              <Text style={[TYPOGRAPHY.caption, { color: c.accentText, fontWeight: "700", flex: 1 }]}>
+                {voiceDownloadProgress.phase === "extracting"
+                  ? t("models.voiceExtractingLabel", { pct: voicePct })
+                  : voiceDownloadProgress.phase === "verifying"
+                    ? t("models.verifyingLabel", { file: voiceDownloadProgress.activePackId ?? "" })
+                    : t("models.voiceDownloadingLabel", { pct: voicePct })}
+              </Text>
+              <Button
+                size="sm"
+                variant="danger"
+                label={t("models.cancelBtn")}
+                onPress={cancelVoiceDownload}
+              />
+            </View>
+            <View style={[styles.progressTrack, { backgroundColor: c.bgSurface }]}>
+              <View
+                style={[styles.progressFill, { width: `${voicePct}%`, backgroundColor: c.accentPrimary }]}
+              />
+            </View>
+          </View>
+        ) : null}
+
+        <View style={{ gap: SPACING.sm }}>
+          {VOICE_PACK_ORDER.map((packId) => {
+            const pack = VOICE_PACKS[packId];
+            const isInstalled = installedVoiceSet.has(packId);
+            return (
+              <View
+                key={packId}
+                style={[
+                  styles.artifactBox,
+                  {
+                    backgroundColor: c.bgSurfaceSubtle,
+                    borderColor: isInstalled ? c.successBorder : c.borderSubtle,
+                  },
+                ]}
+              >
+                <View style={styles.rowBetween}>
+                  <Text style={[TYPOGRAPHY.bodyMedium, { color: c.textPrimary, flex: 1 }]}>
+                    {pack.label}
+                  </Text>
+                  <Badge
+                    tone={isInstalled ? "success" : "neutral"}
+                    label={
+                      isInstalled
+                        ? t("models.badgeInstalled")
+                        : formatBytesCompact(pack.sizeBytes)
+                    }
+                  />
+                </View>
+                <Text style={[TYPOGRAPHY.caption, { color: c.textSecondary }]}>
+                  {pack.description}
+                </Text>
+
+                {isInstalled ? (
+                  <View style={styles.row}>
+                    {pack.speakers.map((sp) => {
+                      const activePref = settings.voice_preferences?.[sp.language];
+                      const active = activePref?.voiceId === sp.voiceId;
+                      return (
+                        <Button
+                          key={sp.voiceId}
+                          size="sm"
+                          variant={active ? "primary" : "soft"}
+                          icon="play-circle-outline"
+                          label={sp.name}
+                          onPress={() => {
+                            const pref = {
+                              engine: "neural" as const,
+                              packId: pack.id,
+                              voiceId: sp.voiceId,
+                              speakerId: sp.sid,
+                              label: sp.name,
+                            };
+                            setVoicePreference(sp.language, pref);
+                            tts.speak(VOICE_SAMPLES[sp.language] ?? "Hello", {
+                              language: sp.language,
+                              rate: settings.tts_speed,
+                              interrupt: true,
+                              voiceOverride: pref,
+                            });
+                          }}
+                        />
+                      );
+                    })}
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon="trash-outline"
+                      label={t("models.deleteTierBtn")}
+                      disabled={isDownloadingVoice}
+                      onPress={() => void deleteVoicePack(pack.id)}
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.row}>
+                    <Button
+                      size="sm"
+                      icon="cloud-download-outline"
+                      disabled={isDownloadingVoice || isDownloading || !neuralTtsSupported}
+                      label={t("models.downloadVoiceBtn", {
+                        size: formatBytesCompact(pack.sizeBytes),
+                      })}
+                      onPress={() => void handleDownloadVoicePack(pack.id)}
+                    />
+                    <Badge tone="accent" label={pack.license} />
+                  </View>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      </Card>
+
+      {/* OS Voice Pack Readiness (0-MB Fallback) */}
       <Card>
         <View style={styles.rowBetween}>
           <Text style={[TYPOGRAPHY.section, { color: c.textPrimary, flex: 1 }]}>
@@ -517,7 +698,13 @@ export default function ModelsManagerScreen() {
                 ]}
               >
                 {v.available
-                  ? t("models.voiceOk", { code: v.bcp47, count: v.voiceCount })
+                  ? v.enhancedCount > 0
+                    ? t("models.voiceOkEnhanced", {
+                        code: v.bcp47,
+                        count: v.voiceCount,
+                        enhanced: v.enhancedCount,
+                      })
+                    : t("models.voiceOk", { code: v.bcp47, count: v.voiceCount })
                   : t("models.voiceMissing", { code: v.bcp47 })}
               </Text>
               <Button
@@ -530,6 +717,9 @@ export default function ModelsManagerScreen() {
                     language: v.code,
                     rate: settings.tts_speed,
                     interrupt: true,
+                    voiceOverride: v.selectedVoiceId
+                      ? { engine: "os", voiceId: v.selectedVoiceId }
+                      : undefined,
                   })
                 }
               />

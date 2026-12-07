@@ -228,7 +228,11 @@ export class OnDeviceTurnOrchestrator {
     const allTurns = this.db.listTurns(session.id);
     const openingLine =
       allTurns[0] && !allTurns[0].user_text.trim() ? allTurns[0].assistant_reply : null;
-    const spokenTurns = allTurns.filter((item) => item.user_text.trim().length > 0).slice(-3);
+    const spokenTurns = allTurns.filter((item) => item.user_text.trim().length > 0).slice(-8);
+    const recentTutorReplies = allTurns
+      .map((item) => item.assistant_reply.trim())
+      .filter(Boolean)
+      .slice(-4);
     const history: PromptChatMessage[] = [];
     for (const past of spokenTurns) {
       history.push({ role: "user", content: past.user_text });
@@ -262,6 +266,8 @@ export class OnDeviceTurnOrchestrator {
         topic: session.topic,
         roleplay: roleplay ? `${roleplay.title} — ${roleplay.system_directive}` : null,
         openingLine,
+        style: settings.conversation_style,
+        recentTutorReplies,
         history,
       },
       {

@@ -13,6 +13,9 @@ import {
   SegmentedControl,
 } from "@/components/ui";
 import { useApp } from "@/context/AppContext";
+import type { ConversationStyle } from "@/engine/prompts";
+import type { LanguageVoiceCatalog } from "@/engine/ttsService";
+import type { VadPatiencePreset } from "@/engine/vadPure";
 import { SPEAKON_LANGUAGES, type SpeakOnLangCode } from "@/lib/languages";
 import { useTheme } from "@/theme/ThemeContext";
 import { SPACING, TYPOGRAPHY } from "@/theme/tokens";
@@ -28,6 +31,9 @@ export default function SettingsScreen() {
     settings,
     updateSettings,
     installedModels,
+    installedVoicePacks,
+    setVoicePreference,
+    tts,
     appLanguage,
     setAppLanguage,
     exportBackup,
@@ -37,7 +43,18 @@ export default function SettingsScreen() {
 
   const [busy, setBusy] = useState(false);
   const [savedVisible, setSavedVisible] = useState(false);
+  const [voiceCatalog, setVoiceCatalog] = useState<LanguageVoiceCatalog | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    void tts.listVoicesForLanguage(settings.target_lang).then((cat) => {
+      if (mounted) setVoiceCatalog(cat);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [installedVoicePacks, settings.target_lang, tts]);
 
   useEffect(() => {
     return () => {
@@ -245,6 +262,38 @@ export default function SettingsScreen() {
             options={SPEED_OPTIONS.map((spd) => ({ value: spd, label: `${spd}x` }))}
           />
 
+          <Text style={[TYPOGRAPHY.caption, { color: c.textSecondary, marginTop: 4 }]}>
+            {t("settings.vadPatienceLabel")}
+          </Text>
+          <SegmentedControl
+            value={settings.vad_patience}
+            onChange={(val) => applySetting({ vad_patience: val as VadPatiencePreset })}
+            options={[
+              { value: "quick", label: t("settings.patienceQuick") },
+              { value: "natural", label: t("settings.patienceNatural") },
+              { value: "patient", label: t("settings.patiencePatient") },
+            ]}
+          />
+          <Text style={[TYPOGRAPHY.caption, { color: c.textMuted }]}>
+            {t("settings.vadPatienceHint")}
+          </Text>
+
+          <Text style={[TYPOGRAPHY.caption, { color: c.textSecondary, marginTop: 4 }]}>
+            {t("settings.convStyleLabel")}
+          </Text>
+          <SegmentedControl
+            value={settings.conversation_style}
+            onChange={(val) => applySetting({ conversation_style: val as ConversationStyle })}
+            options={[
+              { value: "chat", label: t("settings.styleChat") },
+              { value: "coach", label: t("settings.styleCoach") },
+              { value: "immersive", label: t("settings.styleRoleplay") },
+            ]}
+          />
+          <Text style={[TYPOGRAPHY.caption, { color: c.textMuted }]}>
+            {t("settings.convStyleHint")}
+          </Text>
+
           <View style={[styles.switchRow, { borderTopColor: c.borderSubtle }]}>
             <Text style={[TYPOGRAPHY.bodyMedium, { color: c.textPrimary, flex: 1 }]}>
               {t("settings.handsFreeDefault")}
@@ -256,6 +305,95 @@ export default function SettingsScreen() {
               thumbColor="#FFFFFF"
             />
           </View>
+        </Card>
+
+        {/* Tutor Voice per Active Language */}
+        <Card>
+          <View style={styles.rowBetween}>
+            <View style={styles.sectionHeader}>
+              <Ionicons name="volume-high-outline" size={18} color={c.accentText} />
+              <Text style={[TYPOGRAPHY.section, { color: c.textPrimary }]}>
+                {t("settings.voiceSectionTitle", { lang: settings.target_lang.toUpperCase() })}
+              </Text>
+            </View>
+            <Button
+              size="sm"
+              variant="soft"
+              icon="play-circle-outline"
+              label={t("models.testVoiceBtn")}
+              onPress={() =>
+                tts.speak(
+                  settings.target_lang === "zh"
+                    ? "你好！很高兴和你在离线状态下一起练习。"
+                    : settings.target_lang === "pt"
+                      ? "Olá! Vamos praticar juntos com voz natural."
+                      : settings.target_lang === "es"
+                        ? "¡Hola! Practiquemos juntos con voz natural."
+                        : "Hi there! Let's enjoy a natural offline conversation.",
+                  { language: settings.target_lang, rate: settings.tts_speed, interrupt: true },
+                )
+              }
+            />
+          </View>
+
+          <View style={styles.rowWrap}>
+            <Chip
+              label={t("settings.voiceAutoBest")}
+              active={!settings.voice_preferences?.[settings.target_lang]}
+              onPress={() => {
+                setVoicePreference(settings.target_lang, null);
+                flashSaved();
+              }}
+            />
+            {(voiceCatalog?.neural ?? [])
+              .filter((v) => v.installed)
+              .map((v) => {
+                const activePref = settings.voice_preferences?.[settings.target_lang];
+                const isSelected = activePref?.voiceId === v.voiceId;
+                return (
+                  <Chip
+                    key={v.voiceId}
+                    label={`${v.label} (Neural)`}
+                    active={isSelected}
+                    onPress={() => {
+                      setVoicePreference(settings.target_lang, {
+                        engine: "neural",
+                        packId: v.packId,
+                        voiceId: v.voiceId,
+                        speakerId: v.speakerId,
+                        label: v.label,
+                      });
+                      flashSaved();
+                    }}
+                  />
+                );
+              })}
+            {(voiceCatalog?.os ?? []).slice(0, 4).map((v) => {
+              const activePref = settings.voice_preferences?.[settings.target_lang];
+              const isSelected = activePref?.voiceId === v.identifier;
+              return (
+                <Chip
+                  key={v.identifier}
+                  label={v.isEnhanced ? `${v.name} (Enhanced)` : v.name}
+                  active={isSelected}
+                  onPress={() => {
+                    setVoicePreference(settings.target_lang, {
+                      engine: "os",
+                      voiceId: v.identifier,
+                      label: v.name,
+                    });
+                    flashSaved();
+                  }}
+                />
+              );
+            })}
+          </View>
+
+          <Pressable onPress={() => router.push("/models")}>
+            <Text style={[TYPOGRAPHY.caption, { color: c.accentText, fontWeight: "600" }]}>
+              {t("settings.downloadNeuralVoicesLink")} →
+            </Text>
+          </Pressable>
         </Card>
 
         {/* Local Backup & Data */}

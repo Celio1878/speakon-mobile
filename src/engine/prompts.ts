@@ -9,10 +9,18 @@ import type {
   TutorReply,
 } from "@/types/domain";
 
+export type ConversationStyle = "chat" | "coach" | "immersive";
+
 export interface PromptChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
 }
+
+const STYLE_DIRECTIVES: Record<ConversationStyle, string> = {
+  chat: "Speak like a warm, natural friend having a genuine back-and-forth chat. Use 1-3 spoken sentences (roughly 15-40 words). Vary your conversational moves: react authentically, share a brief personal thought or observation, reference details from earlier turns, and ask a follow-up question only when it feels natural rather than ending every turn with the same template.",
+  coach: "Respond as an encouraging, perceptive tutor in 1-3 natural spoken sentences. Subtly model improved phrasing in your reply when helpful or weave in one useful everyday expression, and occasionally invite the learner to try a nuance or detail without sounding repetitive.",
+  immersive: "Stay strictly inside the roleplay character and situation with concrete, vivid details and realistic give-and-take in 1-3 spoken sentences. Advance the interaction naturally instead of breaking character or asking generic filler questions.",
+};
 
 const LANGUAGE_LABELS: Record<SpeakOnLangCode, string> = {
   en: "English",
@@ -52,34 +60,93 @@ function explanationLanguageLabel(nativeLang: string): string {
   return nativeLang.toLowerCase().startsWith("pt") ? "Brazilian Portuguese (pt-BR)" : "English";
 }
 
-const FREE_TOPIC_GREETINGS: Record<SpeakOnLangCode, { defaultMsg: string; withTopic: (t: string) => string }> = {
+const FREE_TOPIC_GREETINGS: Record<
+  SpeakOnLangCode,
+  { defaults: readonly string[]; withTopics: readonly ((t: string) => string)[] }
+> = {
   en: {
-    defaultMsg: "Hi! What would you like to talk about today?",
-    withTopic: (topic) => `Hi! Let's talk about ${topic}. What's on your mind?`,
+    defaults: [
+      "Hey! Good to hear from you—what's been on your mind lately?",
+      "Hi there! Ready to chat whenever you are. How's your day going so far?",
+      "Hey! What kind of thing feels fun to talk about today?",
+    ],
+    withTopics: [
+      (topic) => `Hey! Let's jump into ${topic}. What's your take on it lately?`,
+      (topic) => `Nice—${topic} is a great theme. Have you had an experience with that recently?`,
+      (topic) => `Let's talk about ${topic}! Where would you like to start?`,
+    ],
   },
   es: {
-    defaultMsg: "¡Hola! ¿De qué te gustaría hablar hoy?",
-    withTopic: (topic) => `¡Hola! Hablemos sobre ${topic}. ¿Qué te gustaría contarme?`,
+    defaults: [
+      "¡Hola! Qué gusto saludarte. ¿Cómo va tu día hasta ahora?",
+      "¡Buenas! Cuando quieras empezamos—¿de qué te apetece charlar hoy?",
+      "¡Hola! Cuéntame, ¿qué tal ha estado tu semana?",
+    ],
+    withTopics: [
+      (topic) => `¡Genial! Hablemos de ${topic}. ¿Qué opinas sobre ese tema?`,
+      (topic) => `Me encanta hablar sobre ${topic}. ¿Has tenido alguna experiencia reciente con eso?`,
+      (topic) => `Vamos con ${topic}. ¿Por dónde te gustaría empezar?`,
+    ],
   },
   zh: {
-    defaultMsg: "你好！你今天想聊点什么？",
-    withTopic: (topic) => `你好！我们来聊聊${topic}吧，你最近怎么样？`,
+    defaults: [
+      "嗨！今天过得怎么样？有什么想聊的吗？",
+      "你好呀！准备好了吗？最近有没有遇到什么有趣的事？",
+      "嗨！我们今天随便聊聊吧，你现在心情怎么样？",
+    ],
+    withTopics: [
+      (topic) => `你好！我们来聊聊${topic}吧，你对这方面有什么想法？`,
+      (topic) => `说到${topic}，我很好奇你最近的经历怎么样？`,
+      (topic) => `太好了，今天就聊${topic}！你想从哪里开始？`,
+    ],
   },
   pt: {
-    defaultMsg: "Olá! Sobre o que você gostaria de conversar hoje?",
-    withTopic: (topic) => `Olá! Vamos conversar sobre ${topic}. Como você vê esse assunto?`,
+    defaults: [
+      "Oi! Tudo bem por aí? Como está sendo o seu dia hoje?",
+      "Olá! Quando quiser começar, pode falar—sobre o que você quer conversar?",
+      "E aí! Aconteceu alguma coisa interessante na sua semana?",
+    ],
+    withTopics: [
+      (topic) => `Legal! Vamos falar sobre ${topic}. O que você acha disso?`,
+      (topic) => `Adorei o tema ${topic}! Você teve alguma experiência recente com isso?`,
+      (topic) => `Bora conversar sobre ${topic}. Por onde você quer começar?`,
+    ],
   },
   de: {
-    defaultMsg: "Hallo! Worüber möchtest du heute sprechen?",
-    withTopic: (topic) => `Hallo! Lass uns über ${topic} sprechen. Wie denkst du darüber?`,
+    defaults: [
+      "Hallo! Schön, dich zu hören—wie läuft dein Tag bisher?",
+      "Hi! Worüber hast du heute Lust zu sprechen?",
+      "Hallo! Erzähl mal, was beschäftigt dich diese Woche besonders?",
+    ],
+    withTopics: [
+      (topic) => `Super! Lass uns über ${topic} sprechen. Was denkst du darüber?`,
+      (topic) => `Spannendes Thema: ${topic}. Hast du damit kürzlich etwas erlebt?`,
+      (topic) => `Lass uns direkt mit ${topic} starten—wo möchtest du anfangen?`,
+    ],
   },
   it: {
-    defaultMsg: "Ciao! Di cosa ti va di parlare oggi?",
-    withTopic: (topic) => `Ciao! Parliamo di ${topic}. Cosa ne pensi?`,
+    defaults: [
+      "Ciao! Come sta andando la tua giornata finora?",
+      "Ehi, ciao! Di cosa ti va di chiacchierare oggi?",
+      "Ciao! Raccontami un po', com'è stata la tua settimana?",
+    ],
+    withTopics: [
+      (topic) => `Ottimo! Parliamo di ${topic}. Che ne pensi?`,
+      (topic) => `Bel tema, ${topic}! Hai avuto qualche esperienza recente a riguardo?`,
+      (topic) => `Partiamo con ${topic}: da dove ti va di cominciare?`,
+    ],
   },
   fr: {
-    defaultMsg: "Bonjour ! De quoi aimerais-tu parler aujourd'hui ?",
-    withTopic: (topic) => `Bonjour ! Parlons de ${topic}. Qu'en penses-tu ?`,
+    defaults: [
+      "Salut ! Comment se passe ta journée jusqu'ici ?",
+      "Coucou ! De quoi as-tu envie de discuter aujourd'hui ?",
+      "Bonjour ! Qu'est-ce qui t'a occupé l'esprit cette semaine ?",
+    ],
+    withTopics: [
+      (topic) => `Super ! Parlons de ${topic}. Quel est ton avis là-dessus ?`,
+      (topic) => `J'aime beaucoup le sujet ${topic}. Tu as vécu quelque chose de récent autour de ça ?`,
+      (topic) => `On se lance sur ${topic} ! Par où veux-tu commencer ?`,
+    ],
   },
 };
 
@@ -87,14 +154,17 @@ export function buildFreeTopicGreeting(lang: SpeakOnLangCode, topic: string): st
   const cleanTopic = sanitizeUntrustedInput(topic, 80);
   const entry = FREE_TOPIC_GREETINGS[lang] ?? FREE_TOPIC_GREETINGS.en;
   if (!cleanTopic || cleanTopic.toLowerCase() === "daily life") {
-    return entry.defaultMsg;
+    const idx = Math.floor(Math.random() * entry.defaults.length);
+    return entry.defaults[idx];
   }
-  return entry.withTopic(cleanTopic);
+  const idx = Math.floor(Math.random() * entry.withTopics.length);
+  return entry.withTopics[idx](cleanTopic);
 }
 
 /**
  * Builds plain-text conversation messages for low-latency on-device voice turns
- * with a static per-session system prompt to maximize llama.cpp KV prefix reuse.
+ * with a static per-session system prompt (maximizing llama.cpp KV prefix reuse)
+ * and an 8-turn conversational window.
  */
 export function buildConversationMessages(params: {
   userText: string;
@@ -103,10 +173,13 @@ export function buildConversationMessages(params: {
   topic?: string;
   roleplay?: string | null;
   openingLine?: string | null;
+  style?: ConversationStyle;
   history?: PromptChatMessage[];
 }): PromptChatMessage[] {
   const level = params.cefrLevel ?? "A2";
+  const style = params.style ?? (params.roleplay ? "immersive" : "chat");
   const cefrNote = CEFR_GUIDANCE[level] ?? CEFR_GUIDANCE.A2;
+  const styleNote = STYLE_DIRECTIVES[style] ?? STYLE_DIRECTIVES.chat;
   const langLabel = LANGUAGE_LABELS[params.targetLanguage];
   const roleplayLine = params.roleplay
     ? `Roleplay scenario: ${params.roleplay}.`
@@ -121,14 +194,14 @@ export function buildConversationMessages(params: {
 
   const systemPrompt = [
     "/no_think",
-    `You are SpeakOn, a warm, natural conversation partner and language tutor speaking ${langLabel} at CEFR ${level}.`,
+    `You are SpeakOn, speaking ${langLabel} at CEFR ${level}.`,
     cefrNote,
+    styleNote,
     roleplayLine,
     openingContext,
     langRule,
-    "Keep every reply to 1-2 short spoken sentences (under 25 words).",
-    "Never repeat, echo, translate, or paraphrase what the learner just said. Respond directly to their message and end with one short, natural follow-up question.",
-    "Output plain spoken text only: no JSON, no markdown, no bullet lists, no speaker labels, no emojis, no translations, and no grammar notes.",
+    "Never repeat, echo, translate, or paraphrase what the learner just said, never reuse the same opening phrase twice, and remember names, preferences, and details from earlier turns.",
+    "Output plain spoken text only: no JSON, no markdown, no bullet lists, no speaker labels, no emojis, and no explicit grammar meta-commentary unless acting as Coach.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -151,7 +224,7 @@ export function buildConversationMessages(params: {
       cleanedHistory.push({ role: msg.role, content });
     }
   }
-  const trimmedHistory = cleanedHistory.slice(-6);
+  const trimmedHistory = cleanedHistory.slice(-16);
   if (trimmedHistory.length > 0 && trimmedHistory[0].role === "assistant") {
     trimmedHistory.shift();
   }

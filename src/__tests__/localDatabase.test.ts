@@ -202,4 +202,68 @@ describe("LocalSpeakOnDb standalone SQLite WAL engine", () => {
     expect(updated?.corrections_checked).toBe(true);
     expect(db.computeStreak(new Date("2026-12-06T12:00:00.000Z")).current_streak_days).toBe(1);
   });
+
+  it("migrates legacy user_settings columns, persists patience/style/voice preferences, and tracks installed voice packs", () => {
+    const legacySettingsDriver = createMemoryDriver();
+    legacySettingsDriver.execSync(`
+      CREATE TABLE user_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        native_lang TEXT NOT NULL DEFAULT 'en',
+        target_lang TEXT NOT NULL DEFAULT 'en',
+        script TEXT NOT NULL DEFAULT 'simplified',
+        hands_free INTEGER NOT NULL DEFAULT 0,
+        tts_speed REAL NOT NULL DEFAULT 1.0,
+        active_tier TEXT NOT NULL DEFAULT 'balanced',
+        active_llm_id TEXT,
+        active_stt_id TEXT,
+        memory_mode TEXT NOT NULL DEFAULT 'resident',
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO user_settings VALUES (1, 'pt-BR', 'zh', 'simplified', 1, 1.0, 'balanced', NULL, NULL, 'resident', '2026-12-01T00:00:00Z');
+    `);
+
+    const db = new LocalSpeakOnDb(legacySettingsDriver);
+    const initial = db.getSettings();
+    expect(initial.vad_patience).toBe("natural");
+    expect(initial.conversation_style).toBe("chat");
+    expect(initial.voice_preferences).toEqual({});
+
+    const updated = db.updateSettings({
+      vad_patience: "patient",
+      conversation_style: "coach",
+      voice_preferences: {
+        zh: {
+          engine: "neural",
+          packId: "kokoro-int8-multi-lang-v1_0",
+          voiceId: "kokoro:zf_xiaobei",
+          speakerId: 45,
+          label: "Xiaobei",
+        },
+      },
+    });
+    expect(updated.vad_patience).toBe("patient");
+    expect(updated.conversation_style).toBe("coach");
+    expect(updated.voice_preferences.zh?.speakerId).toBe(45);
+
+    db.upsertInstalledVoicePack({
+      id: "kokoro-int8-multi-lang-v1_0",
+      engine: "kokoro",
+      dirUri: "file:///mock/voices/kokoro",
+      sha256: "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
+      sizeBytes: 132353410,
+      installedAt: "2026-12-06T12:00:00Z",
+    });
+    expect(db.listInstalledVoicePacks().length).toBe(1);
+
+    const backup = db.exportBackupJson();
+    db.updateSettings({ vad_patience: "quick", conversation_style: "immersive", voice_preferences: {} });
+    db.importBackupJson(backup);
+    const restored = db.getSettings();
+    expect(restored.vad_patience).toBe("patient");
+    expect(restored.conversation_style).toBe("coach");
+    expect(restored.voice_preferences.zh?.voiceId).toBe("kokoro:zf_xiaobei");
+
+    db.removeInstalledVoicePack("kokoro-int8-multi-lang-v1_0");
+    expect(db.listInstalledVoicePacks().length).toBe(0);
+  });
 });

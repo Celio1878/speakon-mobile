@@ -1,15 +1,19 @@
 import { buildSeedRoleplays } from "@/data/roleplaySeeds";
+import type { ConversationStyle } from "@/engine/prompts";
 import { sanitizeAssistantText } from "@/engine/speechGuards";
+import type { VadPatiencePreset } from "@/engine/vadPure";
 import type { CefrLevel, SpeakOnLangCode } from "@/lib/languages";
 import type { SqliteDriver } from "@/storage/sqliteTypes";
 import type {
   GrammarCorrection,
   InstalledModelState,
+  InstalledVoicePackState,
   LocalAnalyticsSnapshot,
   LocalProfile,
   MessageTurn,
   ModelArtifactKind,
   ModelTierId,
+  NeuralVoiceEngineType,
   PronunciationAnalytics,
   PronunciationResult,
   RoleplayPreset,
@@ -20,6 +24,7 @@ import type {
   StreakStats,
   TurnLatencyMs,
   UserSettings,
+  VoicePreference,
 } from "@/types/domain";
 
 export const LOCAL_DB_SCHEMA_SQL = `
@@ -40,11 +45,14 @@ CREATE TABLE IF NOT EXISTS user_settings (
   target_lang TEXT NOT NULL DEFAULT 'en',
   script TEXT NOT NULL DEFAULT 'simplified',
   hands_free INTEGER NOT NULL DEFAULT 0,
+  vad_patience TEXT NOT NULL DEFAULT 'natural',
+  conversation_style TEXT NOT NULL DEFAULT 'chat',
   tts_speed REAL NOT NULL DEFAULT 1.0,
   active_tier TEXT NOT NULL DEFAULT 'balanced',
   active_llm_id TEXT,
   active_stt_id TEXT,
   memory_mode TEXT NOT NULL DEFAULT 'resident',
+  voice_preferences_json TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT NOT NULL
 );
 
@@ -108,6 +116,15 @@ CREATE TABLE IF NOT EXISTS installed_models (
   installed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS installed_voice_packs (
+  id TEXT PRIMARY KEY,
+  engine TEXT NOT NULL,
+  dir_uri TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  installed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS app_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -147,9 +164,26 @@ export class LocalSpeakOnDb {
   }
 
   private ensureMigrations(): void {
-    const cols = this.db.getAllSync<{ name: string }>("PRAGMA table_info(turns)");
-    if (!cols.some((c) => c.name === "corrections_checked")) {
+    const turnCols = this.db.getAllSync<{ name: string }>("PRAGMA table_info(turns)");
+    if (!turnCols.some((c) => c.name === "corrections_checked")) {
       this.db.execSync("ALTER TABLE turns ADD COLUMN corrections_checked INTEGER NOT NULL DEFAULT 0");
+    }
+
+    const settingCols = this.db.getAllSync<{ name: string }>("PRAGMA table_info(user_settings)");
+    if (!settingCols.some((c) => c.name === "vad_patience")) {
+      this.db.execSync(
+        "ALTER TABLE user_settings ADD COLUMN vad_patience TEXT NOT NULL DEFAULT 'natural'",
+      );
+    }
+    if (!settingCols.some((c) => c.name === "conversation_style")) {
+      this.db.execSync(
+        "ALTER TABLE user_settings ADD COLUMN conversation_style TEXT NOT NULL DEFAULT 'chat'",
+      );
+    }
+    if (!settingCols.some((c) => c.name === "voice_preferences_json")) {
+      this.db.execSync(
+        "ALTER TABLE user_settings ADD COLUMN voice_preferences_json TEXT NOT NULL DEFAULT '{}'",
+      );
     }
   }
 
@@ -165,8 +199,8 @@ export class LocalSpeakOnDb {
     const prefs = this.db.getFirstSync<{ id: number }>("SELECT id FROM user_settings WHERE id = 1");
     if (!prefs) {
       this.db.runSync(
-        `INSERT INTO user_settings (id, native_lang, target_lang, script, hands_free, tts_speed, active_tier, active_llm_id, active_stt_id, memory_mode, updated_at)
-         VALUES (1, 'en', 'en', 'simplified', 0, 1.0, 'balanced', NULL, NULL, 'resident', ?)`,
+        `INSERT INTO user_settings (id, native_lang, target_lang, script, hands_free, vad_patience, conversation_style, tts_speed, active_tier, active_llm_id, active_stt_id, memory_mode, voice_preferences_json, updated_at)
+         VALUES (1, 'en', 'en', 'simplified', 0, 'natural', 'chat', 1.0, 'balanced', NULL, NULL, 'resident', '{}', ?)`,
         [now],
       );
     }
@@ -234,11 +268,14 @@ export class LocalSpeakOnDb {
       target_lang: string;
       script: string;
       hands_free: number;
+      vad_patience?: string;
+      conversation_style?: string;
       tts_speed: number;
       active_tier: string;
       active_llm_id: string | null;
       active_stt_id: string | null;
       memory_mode: string;
+      voice_preferences_json?: string;
       updated_at: string;
     }>("SELECT * FROM user_settings WHERE id = 1");
     if (!row) {
@@ -247,24 +284,46 @@ export class LocalSpeakOnDb {
         target_lang: "en",
         script: "simplified",
         hands_free: false,
+        vad_patience: "natural",
+        conversation_style: "chat",
         tts_speed: 1.0,
         active_tier: "balanced",
         active_llm_id: null,
         active_stt_id: null,
         memory_mode: "resident",
+        voice_preferences: {},
         updated_at: new Date().toISOString(),
       };
     }
+    let parsedVoicePrefs: Partial<Record<SpeakOnLangCode, VoicePreference>> = {};
+    try {
+      const rawObj = JSON.parse(row.voice_preferences_json || "{}");
+      if (rawObj && typeof rawObj === "object" && !Array.isArray(rawObj)) {
+        parsedVoicePrefs = rawObj as Partial<Record<SpeakOnLangCode, VoicePreference>>;
+      }
+    } catch {
+      parsedVoicePrefs = {};
+    }
+    const patience: VadPatiencePreset =
+      row.vad_patience === "quick" || row.vad_patience === "patient" ? row.vad_patience : "natural";
+    const style: ConversationStyle =
+      row.conversation_style === "coach" || row.conversation_style === "immersive"
+        ? row.conversation_style
+        : "chat";
+
     return {
       native_lang: row.native_lang.startsWith("pt") ? "pt-BR" : "en",
       target_lang: row.target_lang as SpeakOnLangCode,
       script: row.script === "traditional" ? "traditional" : "simplified",
       hands_free: Boolean(row.hands_free),
+      vad_patience: patience,
+      conversation_style: style,
       tts_speed: row.tts_speed || 1.0,
       active_tier: (row.active_tier as ModelTierId) || "balanced",
       active_llm_id: row.active_llm_id,
       active_stt_id: row.active_stt_id,
       memory_mode: row.memory_mode === "sequential" ? "sequential" : "resident",
+      voice_preferences: parsedVoicePrefs,
       updated_at: row.updated_at,
     };
   }
@@ -276,37 +335,46 @@ export class LocalSpeakOnDb {
       target_lang: patch.target_lang ?? cur.target_lang,
       script: patch.script ?? cur.script,
       hands_free: patch.hands_free ?? cur.hands_free,
+      vad_patience: patch.vad_patience ?? cur.vad_patience,
+      conversation_style: patch.conversation_style ?? cur.conversation_style,
       tts_speed: patch.tts_speed ?? cur.tts_speed,
       active_tier: patch.active_tier ?? cur.active_tier,
       active_llm_id: patch.active_llm_id !== undefined ? patch.active_llm_id : cur.active_llm_id,
       active_stt_id: patch.active_stt_id !== undefined ? patch.active_stt_id : cur.active_stt_id,
       memory_mode: patch.memory_mode ?? cur.memory_mode,
+      voice_preferences: patch.voice_preferences ?? cur.voice_preferences,
       updated_at: new Date().toISOString(),
     };
     this.db.runSync(
-      `INSERT INTO user_settings (id, native_lang, target_lang, script, hands_free, tts_speed, active_tier, active_llm_id, active_stt_id, memory_mode, updated_at)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO user_settings (id, native_lang, target_lang, script, hands_free, vad_patience, conversation_style, tts_speed, active_tier, active_llm_id, active_stt_id, memory_mode, voice_preferences_json, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          native_lang = excluded.native_lang,
          target_lang = excluded.target_lang,
          script = excluded.script,
          hands_free = excluded.hands_free,
+         vad_patience = excluded.vad_patience,
+         conversation_style = excluded.conversation_style,
          tts_speed = excluded.tts_speed,
          active_tier = excluded.active_tier,
          active_llm_id = excluded.active_llm_id,
          active_stt_id = excluded.active_stt_id,
          memory_mode = excluded.memory_mode,
+         voice_preferences_json = excluded.voice_preferences_json,
          updated_at = excluded.updated_at`,
       [
         next.native_lang,
         next.target_lang,
         next.script,
         next.hands_free ? 1 : 0,
+        next.vad_patience,
+        next.conversation_style,
         next.tts_speed,
         next.active_tier,
         next.active_llm_id,
         next.active_stt_id,
         next.memory_mode,
+        JSON.stringify(next.voice_preferences ?? {}),
         next.updated_at,
       ],
     );
@@ -616,6 +684,43 @@ export class LocalSpeakOnDb {
 
   removeInstalledModel(id: string): void {
     this.db.runSync("DELETE FROM installed_models WHERE id = ?", [id]);
+  }
+
+  upsertInstalledVoicePack(pack: InstalledVoicePackState): void {
+    this.db.runSync(
+      `INSERT INTO installed_voice_packs (id, engine, dir_uri, sha256, size_bytes, installed_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         engine = excluded.engine,
+         dir_uri = excluded.dir_uri,
+         sha256 = excluded.sha256,
+         size_bytes = excluded.size_bytes,
+         installed_at = excluded.installed_at`,
+      [pack.id, pack.engine, pack.dirUri, pack.sha256, pack.sizeBytes, pack.installedAt],
+    );
+  }
+
+  listInstalledVoicePacks(): InstalledVoicePackState[] {
+    const rows = this.db.getAllSync<{
+      id: string;
+      engine: NeuralVoiceEngineType;
+      dir_uri: string;
+      sha256: string;
+      size_bytes: number;
+      installed_at: string;
+    }>("SELECT * FROM installed_voice_packs ORDER BY installed_at DESC");
+    return rows.map((r) => ({
+      id: r.id,
+      engine: r.engine,
+      dirUri: r.dir_uri,
+      sha256: r.sha256,
+      sizeBytes: r.size_bytes,
+      installedAt: r.installed_at,
+    }));
+  }
+
+  removeInstalledVoicePack(id: string): void {
+    this.db.runSync("DELETE FROM installed_voice_packs WHERE id = ?", [id]);
   }
 
   setMeta(key: string, value: string): void {

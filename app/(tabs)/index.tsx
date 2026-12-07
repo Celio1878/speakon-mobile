@@ -35,6 +35,8 @@ import {
   VoiceOrbButton,
 } from "@/components/ui";
 import { useApp } from "@/context/AppContext";
+import type { ConversationStyle } from "@/engine/prompts";
+import { type VadPatiencePreset, getPostTtsCooldownMs } from "@/engine/vadPure";
 import { computePcmRms } from "@/engine/vadSession";
 import { formatDurationHuman, formatLatencyMs } from "@/lib/formatters";
 import { type PinyinDisplayMode } from "@/lib/languages";
@@ -63,6 +65,7 @@ export default function TalkWorkspaceScreen() {
     tts,
     useEarpiece,
     setUseEarpiece,
+    updateSettings,
     activeSessionId,
     setActiveSessionId,
     refreshSessions,
@@ -84,6 +87,8 @@ export default function TalkWorkspaceScreen() {
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [liveStatus, setLiveStatus] = useState("");
   const [micLevel, setMicLevel] = useState(0);
+  const [silenceProgress, setSilenceProgress] = useState(0);
+  const [silenceRemainingMs, setSilenceRemainingMs] = useState(0);
   const [shadowTurnId, setShadowTurnId] = useState<string | null>(null);
   const [shadowBusyId, setShadowBusyId] = useState<string | null>(null);
   const [shadowResults, setShadowResults] = useState<
@@ -113,12 +118,18 @@ export default function TalkWorkspaceScreen() {
   const ttsSpeakingRef = useRef(false);
   const isHandsFreeRef = useRef(false);
   const useEarpieceRef = useRef(useEarpiece);
+  const patienceRef = useRef<VadPatiencePreset>(settings.vad_patience);
   const lastTutorReplyRef = useRef("");
   const lastTtsEndAtRef = useRef(0);
 
   useEffect(() => {
     useEarpieceRef.current = useEarpiece;
   }, [useEarpiece]);
+
+  useEffect(() => {
+    patienceRef.current = settings.vad_patience;
+    orchestrator.vad.setPatience(settings.vad_patience);
+  }, [orchestrator, settings.vad_patience]);
 
   useEffect(() => {
     isHandsFreeRef.current = isHandsFree;
@@ -130,7 +141,8 @@ export default function TalkWorkspaceScreen() {
       if (turnInFlightRef.current || ttsSpeakingRef.current) {
         orchestrator.vad.setMuted(true);
       } else {
-        const cooldown = customCooldownMs ?? (useEarpieceRef.current ? 200 : 450);
+        const cooldown =
+          customCooldownMs ?? getPostTtsCooldownMs(patienceRef.current, useEarpieceRef.current);
         orchestrator.vad.setMuted(false, cooldown);
       }
     },
@@ -160,6 +172,9 @@ export default function TalkWorkspaceScreen() {
       ttsSpeakingRef.current = speaking;
       if (wasSpeaking && !speaking) {
         lastTtsEndAtRef.current = Date.now();
+        if (isHandsFreeRef.current && !turnInFlightRef.current) {
+          void Haptics.selectionAsync().catch(() => undefined);
+        }
       }
       setIsAudioPlaying(speaking);
       syncVadGate();
@@ -384,6 +399,8 @@ export default function TalkWorkspaceScreen() {
       setIsHandsFree(false);
       setLiveStatus("");
       setMicLevel(0);
+      setSilenceProgress(0);
+      setSilenceRemainingMs(0);
       return;
     }
     if (!hasActiveLlm || !hasActiveStt) {
@@ -402,32 +419,45 @@ export default function TalkWorkspaceScreen() {
 
     await orchestrator.ensureVadLoaded();
     isHandsFreeRef.current = true;
-    orchestrator.vad.start({
-      onStateLabel: (st) => {
-        if (st === "paused") {
-          setMicLevel(0);
-          setLiveStatus(t("talk.vadPaused"));
-        } else if (st === "speaking") {
-          setLiveStatus(t("talk.vadSpeaking"));
-        } else {
-          setLiveStatus(t("talk.vadListening"));
-        }
+    orchestrator.vad.start(
+      {
+        onStateLabel: (st) => {
+          if (st === "paused") {
+            setMicLevel(0);
+            setSilenceProgress(0);
+            setSilenceRemainingMs(0);
+            setLiveStatus(t("talk.vadPaused"));
+          } else if (st === "speaking") {
+            setLiveStatus(t("talk.vadSpeaking"));
+          } else {
+            setSilenceProgress(0);
+            setSilenceRemainingMs(0);
+            setLiveStatus(t("talk.vadListening"));
+          }
+        },
+        onSilenceProgress: (progress, remainingMs) => {
+          setSilenceProgress(progress);
+          setSilenceRemainingMs(remainingMs);
+        },
+        onLevel: (lvl) => {
+          updateMicLevelThrottled(lvl);
+        },
+        onUtteranceReady: ({ pcm16, durationSec, saveWavFile }) => {
+          if (turnInFlightRef.current || ttsSpeakingRef.current) return;
+          setSilenceProgress(0);
+          setSilenceRemainingMs(0);
+          void runTurn({
+            pcm16,
+            durationHintSec: durationSec,
+            saveUserAudio: saveWavFile,
+          });
+        },
+        onError: (msg) => {
+          Alert.alert(t("talk.title"), msg);
+        },
       },
-      onLevel: (lvl) => {
-        updateMicLevelThrottled(lvl);
-      },
-      onUtteranceReady: ({ pcm16, durationSec, saveWavFile }) => {
-        if (turnInFlightRef.current || ttsSpeakingRef.current) return;
-        void runTurn({
-          pcm16,
-          durationHintSec: durationSec,
-          saveUserAudio: saveWavFile,
-        });
-      },
-      onError: (msg) => {
-        Alert.alert(t("talk.title"), msg);
-      },
-    });
+      settings.vad_patience,
+    );
     syncVadGate();
 
     await studioRecorder.startRecording({
@@ -512,6 +542,34 @@ export default function TalkWorkspaceScreen() {
     setSessionId(created.id);
     void Haptics.selectionAsync().catch(() => undefined);
   };
+
+  const cyclePatience = () => {
+    const order: VadPatiencePreset[] = ["quick", "natural", "patient"];
+    const next = order[(order.indexOf(settings.vad_patience) + 1) % order.length];
+    updateSettings({ vad_patience: next });
+    void Haptics.selectionAsync().catch(() => undefined);
+  };
+
+  const cycleConversationStyle = () => {
+    const order: ConversationStyle[] = ["chat", "coach", "immersive"];
+    const next = order[(order.indexOf(settings.conversation_style) + 1) % order.length];
+    updateSettings({ conversation_style: next });
+    void Haptics.selectionAsync().catch(() => undefined);
+  };
+
+  const patienceLabel =
+    settings.vad_patience === "quick"
+      ? t("talk.patienceQuickShort")
+      : settings.vad_patience === "patient"
+        ? t("talk.patiencePatientShort")
+        : t("talk.patienceNaturalShort");
+
+  const styleLabel =
+    settings.conversation_style === "coach"
+      ? t("talk.styleCoachShort")
+      : settings.conversation_style === "immersive"
+        ? t("talk.styleRoleplayShort")
+        : t("talk.styleChatShort");
 
   const currentTargetLang =
     activeSession?.target_language ?? (params.practice ? "zh" : settings.target_lang ?? "en");
@@ -732,6 +790,32 @@ export default function TalkWorkspaceScreen() {
                 />
               </View>
             ) : null}
+          </View>
+          <View style={styles.quickCtrlRow}>
+            <Pressable
+              onPress={cyclePatience}
+              style={[
+                styles.quickCtrlPill,
+                { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
+              ]}
+            >
+              <Ionicons name="timer-outline" size={12} color={c.accentText} />
+              <Text style={[styles.quickCtrlText, { color: c.textSecondary }]}>
+                {patienceLabel}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={cycleConversationStyle}
+              style={[
+                styles.quickCtrlPill,
+                { backgroundColor: c.bgSurfaceSubtle, borderColor: c.borderStrong },
+              ]}
+            >
+              <Ionicons name="chatbubbles-outline" size={12} color={c.accentText} />
+              <Text style={[styles.quickCtrlText, { color: c.textSecondary }]}>
+                {styleLabel}
+              </Text>
+            </Pressable>
           </View>
         </View>
       ) : null}
@@ -1226,22 +1310,55 @@ export default function TalkWorkspaceScreen() {
           ]}
         >
           {showWaveform ? (
-            <View style={styles.waveformRow}>
-              {WAVE_BAR_FACTORS.map((factor, idx) => {
-                const height = Math.max(5, Math.min(26, Math.round(5 + micLevel * factor * 22)));
-                return (
-                  <View
-                    key={idx}
+            <View style={styles.waveformWrap}>
+              <View style={styles.waveformRow}>
+                {WAVE_BAR_FACTORS.map((factor, idx) => {
+                  const height = Math.max(5, Math.min(26, Math.round(5 + micLevel * factor * 22)));
+                  return (
+                    <View
+                      key={idx}
+                      style={[
+                        styles.waveBar,
+                        {
+                          height,
+                          backgroundColor: isPttRecording || shadowTurnId ? c.danger : c.accentPrimary,
+                        },
+                      ]}
+                    />
+                  );
+                })}
+              </View>
+              {isHandsFree && silenceProgress > 0.05 && !busy ? (
+                <View style={styles.silenceBarRow}>
+                  <View style={[styles.silenceTrack, { backgroundColor: c.bgSurfaceSubtle }]}>
+                    <View
+                      style={[
+                        styles.silenceFill,
+                        {
+                          width: `${Math.round(silenceProgress * 100)}%`,
+                          backgroundColor: c.accentPrimary,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text style={[styles.silenceText, TABULAR_NUMS, { color: c.textMuted }]}>
+                    {t("talk.finishingPause", { sec: (silenceRemainingMs / 1000).toFixed(1) })}
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      orchestrator.vad.forceCommit();
+                    }}
                     style={[
-                      styles.waveBar,
-                      {
-                        height,
-                        backgroundColor: isPttRecording || shadowTurnId ? c.danger : c.accentPrimary,
-                      },
+                      styles.sendNowBtn,
+                      { backgroundColor: c.accentSoft, borderColor: c.accentBorder },
                     ]}
-                  />
-                );
-              })}
+                  >
+                    <Text style={[styles.sendNowText, { color: c.accentText }]}>
+                      {t("talk.sendNowBtn")}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           ) : null}
 
@@ -1445,6 +1562,22 @@ const styles = StyleSheet.create({
   },
   sessionStatText: { fontSize: 11, fontWeight: "600" },
   pinyinInlineWrap: { width: 158 },
+  quickCtrlRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 2,
+  },
+  quickCtrlPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: RADII.full,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  quickCtrlText: { fontSize: 11, fontWeight: "600" },
   bannerStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -1605,6 +1738,7 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.sm,
     gap: SPACING.sm,
   },
+  waveformWrap: { gap: 6 },
   waveformRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1616,6 +1750,26 @@ const styles = StyleSheet.create({
     width: 5,
     borderRadius: 3,
   },
+  silenceBarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: SPACING.sm,
+  },
+  silenceTrack: {
+    flex: 1,
+    height: 5,
+    borderRadius: RADII.full,
+    overflow: "hidden",
+  },
+  silenceFill: { height: "100%", borderRadius: RADII.full },
+  silenceText: { fontSize: 11, fontWeight: "600" },
+  sendNowBtn: {
+    borderWidth: 1,
+    borderRadius: RADII.full,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  sendNowText: { fontSize: 11, fontWeight: "700" },
   orbDockRow: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,8 +1,61 @@
+import type { ConversationStyle } from "@/engine/prompts";
+import type { VadPatiencePreset } from "@/engine/vadPure";
 import type { CefrLevel, SpeakOnLangCode } from "@/lib/languages";
 
 export type ModelTierId = "lite" | "balanced" | "pro";
 export type ModelArtifactKind = "llm" | "stt" | "vad";
 export type RuntimeMemoryMode = "resident" | "sequential";
+export type NeuralVoiceEngineType = "piper" | "kokoro";
+
+export interface VoicePreference {
+  engine: "neural" | "os";
+  packId?: string;
+  voiceId: string;
+  speakerId?: number;
+  label?: string;
+}
+
+export interface NeuralVoiceSpeakerSpec {
+  sid: number;
+  voiceId: string;
+  name: string;
+  language: SpeakOnLangCode;
+  gender: "female" | "male";
+  style: string;
+}
+
+export interface NeuralVoicePackSpec {
+  id: string;
+  engine: NeuralVoiceEngineType;
+  languages: readonly SpeakOnLangCode[];
+  label: string;
+  description: string;
+  filename: string;
+  extractedDirName: string;
+  url: string;
+  sha256: string;
+  sizeBytes: number;
+  license: string;
+  speakers: readonly NeuralVoiceSpeakerSpec[];
+}
+
+export interface InstalledVoicePackState {
+  id: string;
+  engine: NeuralVoiceEngineType;
+  dirUri: string;
+  sha256: string;
+  sizeBytes: number;
+  installedAt: string;
+}
+
+export interface VoiceDownloadProgressState {
+  activePackId: string | null;
+  phase: "idle" | "downloading" | "verifying" | "extracting" | "error";
+  bytesWritten: number;
+  bytesTotal: number;
+  extractPercent: number;
+  errorMessage: string | null;
+}
 
 export interface LocalProfile {
   display_name: string;
@@ -15,11 +68,14 @@ export interface UserSettings {
   target_lang: SpeakOnLangCode;
   script: "simplified" | "traditional";
   hands_free: boolean;
+  vad_patience: VadPatiencePreset;
+  conversation_style: ConversationStyle;
   tts_speed: number;
   active_tier: ModelTierId;
   active_llm_id: string | null;
   active_stt_id: string | null;
   memory_mode: RuntimeMemoryMode;
+  voice_preferences: Partial<Record<SpeakOnLangCode, VoicePreference>>;
   updated_at: string;
 }
 

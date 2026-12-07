@@ -104,15 +104,113 @@ export function splitTtsChunks(text: string, maxLen = MAX_TTS_CHUNK_CHARS): stri
 }
 
 /**
+ * Cleans markdown artifacts and awkward symbols for natural spoken prosody.
+ */
+export function normalizeTextForSpeech(text: string, lang: SpeakOnLangCode): string {
+  const andWord: Record<SpeakOnLangCode, string> = {
+    en: "and",
+    es: "y",
+    zh: "和",
+    pt: "e",
+    de: "und",
+    it: "e",
+    fr: "et",
+  };
+
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s*->\s*/g, ", ")
+    .replace(/\s*&\s*/g, ` ${andWord[lang] ?? "and"} `)
+    .replace(/\s*—\s*|\s*--\s*/g, ", ")
+    .replace(/\.{3,}|…/g, ", ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export interface OsVoiceCandidate {
+  identifier: string;
+  name?: string;
+  quality?: string;
+  language?: string;
+}
+
+export interface RankedOsVoice {
+  identifier: string;
+  name: string;
+  quality: string;
+  language: string;
+  isEnhanced: boolean;
+  score: number;
+}
+
+/**
+ * Ranks OS TTS voices for naturalness: prioritizes Enhanced/Premium/Neural/Siri/Google-local
+ * voices with exact locale matches while demoting robotic compact/eloquence/espeak fallbacks.
+ */
+export function rankOsVoicesForLanguage(
+  voices: readonly OsVoiceCandidate[],
+  lang: SpeakOnLangCode,
+  platformOs: string,
+): RankedOsVoice[] {
+  const targetTag = BCP47_MAP[lang].toLowerCase();
+  const prefix = lang.toLowerCase();
+
+  const matching = voices.filter((v) => v?.language?.toLowerCase().startsWith(prefix));
+  const ranked: RankedOsVoice[] = matching.map((v) => {
+    const id = v.identifier || "";
+    const name = v.name || id;
+    const language = v.language || "";
+    const quality = v.quality || "Default";
+    const lowerId = id.toLowerCase();
+    const lowerName = name.toLowerCase();
+    const isExactLocale = language.toLowerCase() === targetTag;
+    const isEnhanced =
+      quality.toLowerCase() === "enhanced" ||
+      /premium|enhanced|neural|wavenet|natural|siri/i.test(lowerId + " " + lowerName);
+
+    let score = 0;
+    if (isExactLocale) score += 50;
+    if (quality.toLowerCase() === "enhanced") score += 45;
+    if (/premium/i.test(lowerId)) score += 35;
+    if (/neural|wavenet|natural/i.test(lowerId + " " + lowerName)) score += 30;
+    if (/siri|samantha|daniel|luciana|tingting|meijia|sinji|yuna/i.test(lowerId + " " + lowerName)) {
+      score += 18;
+    }
+    if (platformOs === "android" && lowerId.includes("-local") && !lowerId.includes("-network")) {
+      score += 15;
+    }
+    if (/compact|eloquence|espeak|network/i.test(lowerId)) {
+      score -= 35;
+    }
+
+    return {
+      identifier: id,
+      name,
+      quality,
+      language,
+      isEnhanced,
+      score,
+    };
+  });
+
+  ranked.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  return ranked;
+}
+
+/**
  * Resolves whether to pass an explicit native voice identifier.
  * On Android, `expo-speech` throws `NullPointerException: getVoices(...) must not be null`
- * when `options.voice` is provided while `textToSpeech.voices` is null, so Android uses locale matching only.
+ * when `options.voice` is provided while native `textToSpeech.voices` is null, so explicit
+ * voice IDs are only passed on Android once `getAvailableVoicesAsync()` has succeeded cleanly.
  */
 export function resolveSpeechVoiceOption(
   platformOs: string,
   cachedVoiceId?: string,
+  androidVoicesVerified = false,
 ): string | undefined {
-  if (platformOs === "android") {
+  if (platformOs === "android" && !androidVoicesVerified) {
     return undefined;
   }
   return cachedVoiceId || undefined;
