@@ -22,6 +22,9 @@ on:
           - preview
           - production
 
+permissions:
+  contents: read
+
 jobs:
   eas-build:
     runs-on: ubuntu-latest
