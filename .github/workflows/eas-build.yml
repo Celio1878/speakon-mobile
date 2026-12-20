@@ -25,12 +25,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: deploy-speakon-mobile
+  cancel-in-progress: false
+
 jobs:
   eas-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - uses: oven-sh/setup-bun@v2
@@ -41,4 +48,9 @@ jobs:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
       - run: bun install --frozen-lockfile
-      - run: eas build --platform ${{ inputs.platform }} --profile ${{ inputs.profile }} --non-interactive
+      - name: Run EAS Build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          TARGET_PLATFORM: ${{ inputs.platform }}
+          TARGET_PROFILE: ${{ inputs.profile }}
+        run: eas build --platform "$TARGET_PLATFORM" --profile "$TARGET_PROFILE" --non-interactive
