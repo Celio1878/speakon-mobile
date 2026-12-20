@@ -22,7 +22,7 @@
     "@siteed/audio-studio": "4.0.0",
     "@tanstack/react-query": "^5.102.8",
     "buffer": "^6.0.3",
-    "expo": "^58.1.1",
+    "expo": "^58.1.4",
     "expo-asset": "~58.0.21",
     "expo-audio": "~58.0.12",
     "expo-build-properties": "~58.0.12",
