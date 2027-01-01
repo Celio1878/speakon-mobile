@@ -33,6 +33,11 @@ on:
         options:
           - production
           - preview
+      dry_run:
+        description: 'Run CI gate only without triggering EAS build/submit'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -56,8 +61,14 @@ jobs:
     steps:
       - name: Check EXPO_TOKEN availability
         id: check_token
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ -z "$EXPO_TOKEN" ]; then
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Dry-run enabled. CI gate passed; skipping EAS Cloud publish."
+            echo "### EAS Publish Skipped (Dry Run)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -z "$EXPO_TOKEN" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "::notice::EXPO_TOKEN is not configured for this repository yet. Skipping EAS Cloud publish."
             echo "### EAS Publish Skipped" >> "$GITHUB_STEP_SUMMARY"
@@ -74,12 +85,12 @@ jobs:
       - uses: actions/setup-node@v7
         if: steps.check_token.outputs.ready == 'true'
         with:
-          node-version: "22"
+          node-version: "26"
 
       - uses: oven-sh/setup-bun@v2
         if: steps.check_token.outputs.ready == 'true'
         with:
-          bun-version: "1.3.14"
+          bun-version: "latest"
 
       - uses: expo/expo-github-action@v9
         if: steps.check_token.outputs.ready == 'true'
