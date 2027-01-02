@@ -4,10 +4,11 @@ Open-source **100% standalone on-device** Expo Prebuild (CNG) mobile application
 
 ## On-Device Stack (Apache-2.0 / MIT Clean)
 
+- **Framework:** Expo SDK 58 (`^58.1.1`), React Native `0.88.1`, TypeScript strict (`~6.0.3`)
 - **State, Analytics & FSRS:** `expo-sqlite` (WAL) + `ts-fsrs` + local JSON backup export/import
-- **LLM Tutor & Mandarin Lab:** `llama.rn` (`llama.cpp` + JSI) with JSON Schema grammar (`Qwen2.5-0.5B/1.5B-Instruct` & `Qwen3-1.7B` Apache-2.0 GGUF)
-- **STT & Hands-Free VAD:** `whisper.rn` (`whisper.cpp` tiny/base/small Q5_1 + `Silero VAD v6.2.0`)
-- **Offline TTS:** `expo-speech` zero-MB OS speech synthesis across EN, ES, ZH, PT, DE, IT, FR
+- **LLM Tutor & Mandarin Lab:** `llama.rn` (`llama.cpp` + JSI) with JSON Schema grammar (`Qwen2.5-0.5B/1.5B-Instruct` & `Qwen3-1.7B` Apache-2.0 GGUF) + `speechGuards.ts`
+- **STT & Hands-Free VAD:** `whisper.rn` (`whisper.cpp` tiny/base/small Q5_1 + adaptive Silero VAD patience presets `quick`/`natural`/`patient`)
+- **Neural & Fallback TTS:** `react-native-sherpa-onnx` (**8 SHA-256 voice packs**: Kokoro-82M Studio + 7 Piper VITS) + `expo-speech` zero-MB OS speech fallback across EN, ES, ZH, PT, DE, IT, FR
 
 ## Local Development (Android-First on Linux)
 
@@ -35,7 +36,7 @@ adb shell run-as com.aldeon.speakon cp /data/local/tmp/qwen2.5-0.5b-instruct-q4_
 ## Release Build & Store Compliance
 
 - Base Android App Bundle (`./gradlew bundleRelease` or `eas build -p android --profile production`) stays under Google Play's 200 MB limit (models download post-install with 4 MiB streaming SHA-256 verification).
-- Compiled with NDK r27 (`27.1.12297006`) targeting API 35 with 16 KB ELF page alignment verified across `.so` libraries.
+- Compiled with NDK r27 (`27.1.12297006`) using Expo SDK 58 default `compileSdkVersion: 36` with 16 KB ELF page alignment verified across `.so` libraries.
 - iOS native project generation is validated in CI via `npx expo prebuild --platform ios --no-install --clean` and compiled via EAS Build.
 
 See [SECURITY.md](SECURITY.md), [NOTICE](NOTICE), and [CONTRIBUTING.md](CONTRIBUTING.md).
